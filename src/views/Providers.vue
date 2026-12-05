@@ -52,11 +52,32 @@
             <div class="codex-panel-label">账号</div>
             <template v-if="p.codex_account && p.codex_account.status !== 'missing'">
               <div class="codex-account-main">
-                <n-tag size="small" :bordered="false" :type="codexStatusType(p.codex_account.status)">
+                <n-tooltip
+                  v-if="p.codex_account.last_error"
+                  trigger="hover"
+                  placement="top"
+                  style="max-width: 360px"
+                >
+                  <template #trigger>
+                    <n-tag size="small" :bordered="false" :type="codexStatusType(p.codex_account.status)">
+                      {{ codexStatusText(p.codex_account) }}
+                    </n-tag>
+                  </template>
+                  {{ p.codex_account.last_error }}
+                </n-tooltip>
+                <n-tag
+                  v-else
+                  size="small"
+                  :bordered="false"
+                  :type="codexStatusType(p.codex_account.status)"
+                >
                   {{ codexStatusText(p.codex_account) }}
                 </n-tag>
                 <span class="codex-account-email">{{ p.codex_account.email || p.codex_account.chatgpt_account_id || '未知账号' }}</span>
                 <span v-if="p.codex_account.plan_type" class="codex-account-plan">{{ p.codex_account.plan_type }}</span>
+              </div>
+              <div v-if="p.codex_account.last_error" class="codex-account-error">
+                {{ p.codex_account.last_error }}
               </div>
               <div v-if="p.codex_account.expires_at" class="codex-account-expiry">
                 令牌到期 {{ formatExpiry(p.codex_account.expires_at) }}
@@ -211,7 +232,7 @@
           <n-form-item label="账号">
             <n-space vertical size="small" style="width: 100%">
               <n-alert type="info" :bordered="false">
-                创建后可登录 ChatGPT 授权（与官方 Codex CLI 相同的 OAuth 流程）；登录弹窗中也可导入本机 ~/.codex 凭证。
+                创建后可登录 ChatGPT 授权（与官方 Codex CLI 相同的 OAuth 流程）；登录弹窗中也可导入本机 ~/.codex 凭证或直接粘贴凭证 JSON。
               </n-alert>
               <div v-if="isEditing && editingCodexAccount" class="codex-edit-account">
                 <n-tag size="small" :type="codexStatusType(editingCodexAccount.status)" :bordered="false">
@@ -220,15 +241,45 @@
                 <span>{{ editingCodexAccount.email || editingCodexAccount.chatgpt_account_id || '未知账号' }}</span>
                 <span v-if="editingCodexAccount.plan_type" class="codex-account-plan">{{ editingCodexAccount.plan_type }}</span>
               </div>
-              <n-button
-                v-if="isEditing"
-                size="small"
-                type="success"
-                secondary
-                @click="beginCodexLogin(editingId)"
-              >
-                重新登录 / 更换账号
-              </n-button>
+              <div v-if="isEditing" style="display: flex; gap: 8px">
+                <n-button size="small" type="success" secondary @click="beginCodexLogin(editingId)">
+                  重新登录 / 更换账号
+                </n-button>
+                <n-button size="small" secondary @click="showPasteJson = !showPasteJson">
+                  粘贴凭证 JSON
+                </n-button>
+                <n-button
+                  size="small"
+                  secondary
+                  :loading="echoingJson"
+                  @click="handleShowCredentialJson(editingId)"
+                >
+                  查看凭证 JSON
+                </n-button>
+              </div>
+              <div v-if="isEditing && showPasteJson" class="codex-paste-box">
+                <n-input
+                  v-model:value="pasteJsonText"
+                  type="textarea"
+                  :rows="6"
+                  placeholder='粘贴完整 auth.json 或其 tokens 对象：{"id_token":"…","access_token":"…","refresh_token":"…","account_id":"…"}'
+                  :input-props="{ autocapitalize: 'off', spellcheck: false }"
+                  class="font-mono"
+                />
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px">
+                  <n-text depth="3" style="font-size: 12px">
+                    需包含 id_token / access_token / refresh_token；若凭证同时被其他客户端使用，任一侧刷新会使本渠道失效。
+                  </n-text>
+                  <n-button
+                    size="small"
+                    type="primary"
+                    :loading="pastingJson"
+                    @click="handleImportCredentialJson(editingId)"
+                  >
+                    绑定凭证
+                  </n-button>
+                </div>
+              </div>
             </n-space>
           </n-form-item>
         </template>
@@ -566,32 +617,76 @@
         </template>
       </n-space>
       <template #footer>
-        <div style="display: flex; justify-content: space-between; gap: 8px">
-          <n-button
-            size="small"
-            :loading="importingLocal"
-            :disabled="!loginProviderId"
-            @click="handleImportLocalLogin"
-          >
-            导入本机 ~/.codex 登录
-          </n-button>
-          <n-space size="small">
-            <n-button
-              v-if="loginStatusState === 'failed'"
-              size="small"
-              type="primary"
-              @click="beginCodexLogin(loginProviderId)"
-            >
-              重试
-            </n-button>
-            <n-button
-              size="small"
-              @click="cancelCodexLogin"
-            >
-              {{ loginStatusState === 'pending' ? '取消' : '关闭' }}
-            </n-button>
-          </n-space>
-        </div>
+        <n-space vertical size="small" style="width: 100%">
+          <div style="display: flex; justify-content: space-between; gap: 8px">
+            <n-space size="small">
+              <n-tooltip trigger="hover" placement="top" style="max-width: 320px">
+                <template #trigger>
+                  <n-button
+                    size="small"
+                    :loading="importingLocal"
+                    :disabled="!loginProviderId"
+                    @click="handleImportLocalLogin"
+                  >
+                    导入本机 ~/.codex 登录
+                  </n-button>
+                </template>
+                读取本机 codex CLI 的 ~/.codex/auth.json 凭证绑定到该渠道（要求与本渠道同一账号）
+              </n-tooltip>
+              <n-button
+                size="small"
+                :disabled="!loginProviderId"
+                @click="showPasteJson = !showPasteJson"
+              >
+                粘贴凭证 JSON
+              </n-button>
+            </n-space>
+            <n-space size="small">
+              <n-button
+                v-if="loginStatusState === 'failed'"
+                size="small"
+                type="primary"
+                @click="beginCodexLogin(loginProviderId)"
+              >
+                重试
+              </n-button>
+              <n-button
+                size="small"
+                @click="cancelCodexLogin"
+              >
+                {{ loginStatusState === 'pending' ? '取消' : '关闭' }}
+              </n-button>
+            </n-space>
+          </div>
+          <div v-if="showPasteJson" class="codex-paste-box">
+            <n-input
+              v-model:value="pasteJsonText"
+              type="textarea"
+              :rows="6"
+              placeholder='粘贴完整 auth.json 或其 tokens 对象：{"id_token":"…","access_token":"…","refresh_token":"…","account_id":"…"}'
+              :input-props="{ autocapitalize: 'off', spellcheck: false }"
+              class="font-mono"
+            />
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 6px">
+              <n-text depth="3" style="font-size: 12px">
+                需包含 id_token / access_token / refresh_token；若凭证同时被其他客户端使用，任一侧刷新会使本渠道失效。
+              </n-text>
+              <n-button
+                size="small"
+                type="primary"
+                :loading="pastingJson"
+                :disabled="!loginProviderId"
+                @click="handleImportCredentialJson(loginProviderId)"
+              >
+                绑定凭证
+              </n-button>
+            </div>
+          </div>
+          <n-text depth="3" style="font-size: 12px; line-height: 1.5">
+            导入模式与本机 codex CLI 共享同一份令牌：任一侧刷新都会使另一侧失效。
+            渠道建议使用浏览器完成独立登录；导入适合快速接管已持有的凭证。
+          </n-text>
+        </n-space>
       </template>
     </n-modal>
   </n-space>
@@ -912,6 +1007,10 @@ const loginAccount = ref<CodexAccountSummary | null>(null)
 const loginProviderId = ref('')
 const importingLocal = ref(false)
 const refreshingToken = ref('')
+const showPasteJson = ref(false)
+const pasteJsonText = ref('')
+const pastingJson = ref(false)
+const echoingJson = ref(false)
 let loginPollTimer: ReturnType<typeof setInterval> | null = null
 
 function stopLoginPolling() {
@@ -1072,6 +1171,59 @@ async function handleImportLocalLogin() {
     }
   } finally {
     importingLocal.value = false
+  }
+}
+
+/** Bind user-pasted credential JSON (full auth.json or the tokens object) to
+ * a channel. Works from both the login modal and the edit modal. */
+async function handleImportCredentialJson(providerId: string) {
+  if (!providerId) return
+  if (!pasteJsonText.value.trim()) {
+    message.warning('请先粘贴凭证 JSON')
+    return
+  }
+  pastingJson.value = true
+  try {
+    const account = await api<CodexAccountSummary>('/api/codex/import-json', {
+      method: 'POST',
+      body: JSON.stringify({ provider_id: providerId, credential_json: pasteJsonText.value }),
+    })
+    pasteJsonText.value = ''
+    showPasteJson.value = false
+    if (showLoginModal.value) {
+      await markLoginCompleted(account)
+    } else {
+      await fetchProviders()
+    }
+    message.success(`凭证已绑定${account.email ? `（${account.email}）` : ''}`)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (showLoginModal.value) {
+      loginError.value = msg
+      loginStatusState.value = 'failed'
+    } else {
+      message.error(`绑定失败: ${msg}`)
+    }
+  } finally {
+    pastingJson.value = false
+  }
+}
+
+/** Echo the channel's stored credential JSON (auth.json-shaped) into the box
+ * for copying or round-trip re-binding. */
+async function handleShowCredentialJson(providerId: string) {
+  echoingJson.value = true
+  try {
+    const doc = await api<Record<string, unknown>>(
+      `/api/codex/accounts/${providerId}/credential`,
+    )
+    pasteJsonText.value = JSON.stringify(doc, null, 2)
+    showPasteJson.value = true
+    message.success('已回显当前凭证 JSON，可复制或修改后重新绑定')
+  } catch (err) {
+    message.error(`读取凭证失败: ${err}`)
+  } finally {
+    echoingJson.value = false
   }
 }
 
@@ -1785,6 +1937,14 @@ onMounted(fetchProviders)
   line-height: 1.4;
 }
 
+.codex-account-error {
+  font-size: 11px;
+  color: var(--error, #f85149);
+  word-break: break-all;
+  line-height: 1.4;
+  margin-top: 2px;
+}
+
 .codex-edit-account {
   display: flex;
   align-items: center;
@@ -1799,6 +1959,15 @@ onMounted(fetchProviders)
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken, transparent);
+  box-sizing: border-box;
+}
+
+.codex-paste-box {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
   border-radius: 8px;
   background: var(--bg-sunken, transparent);
   box-sizing: border-box;

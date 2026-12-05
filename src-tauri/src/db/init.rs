@@ -491,9 +491,11 @@ pub async fn init_db(db_path: &str) -> Result<(), sqlx::Error> {
     .await
     .unwrap_or(false);
     if !has_provider_kind {
-        sqlx::query("ALTER TABLE providers ADD COLUMN provider_kind TEXT NOT NULL DEFAULT 'standard'")
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "ALTER TABLE providers ADD COLUMN provider_kind TEXT NOT NULL DEFAULT 'standard'",
+        )
+        .execute(pool)
+        .await?;
         info!("Applied migration 031 (partial): providers.provider_kind");
     }
 
@@ -550,6 +552,20 @@ pub async fn init_db(db_path: &str) -> Result<(), sqlx::Error> {
             }
         }
         info!("Applied migration 032: codex_accounts id_token columns");
+    }
+
+    // Migration 033: persist the token-refresh failure reason for UI display.
+    let has_last_error: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('codex_accounts') WHERE name = 'last_error'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if !has_last_error {
+        sqlx::query("ALTER TABLE codex_accounts ADD COLUMN last_error TEXT")
+            .execute(pool)
+            .await?;
+        info!("Applied migration 033: codex_accounts last_error");
     }
 
     info!("Database schema initialized");

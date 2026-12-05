@@ -103,7 +103,10 @@ pub async fn resolve_outbound_auth(
     if let Some(account) = account_id.filter(|a| !a.is_empty()) {
         extra_headers.insert(HEADER_CHATGPT_ACCOUNT_ID.to_string(), account);
     }
-    extra_headers.insert(HEADER_OPENAI_BETA.to_string(), OPENAI_BETA_VALUE.to_string());
+    extra_headers.insert(
+        HEADER_OPENAI_BETA.to_string(),
+        OPENAI_BETA_VALUE.to_string(),
+    );
     extra_headers
         .entry(HEADER_ORIGINATOR.to_string())
         .or_insert_with(|| ORIGINATOR.to_string());

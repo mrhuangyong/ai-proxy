@@ -307,6 +307,63 @@ async fn apply_all_migrations(pool: &SqlitePool) {
             }
         }
     }
+
+    // 031/032/033: Codex OAuth channel tables + columns (guarded — mirrors
+    // init.rs). export/import read codex_accounts, so the backup test schema
+    // must carry them.
+    if !pragma_has_column(pool, "providers", "provider_kind").await {
+        sqlx::query(
+            "ALTER TABLE providers ADD COLUMN provider_kind TEXT NOT NULL DEFAULT 'standard'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    if !has_table(pool, "codex_accounts").await {
+        // Only the CREATE TABLE — the ALTER above was ensured separately
+        // (mirrors init.rs; 031_codex_accounts.sql carries both statements).
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS codex_accounts (\
+                 id TEXT PRIMARY KEY, \
+                 provider_id TEXT NOT NULL UNIQUE REFERENCES providers(id) ON DELETE CASCADE, \
+                 chatgpt_account_id TEXT, \
+                 email TEXT, \
+                 plan_type TEXT, \
+                 encrypted_access_token BLOB NOT NULL, \
+                 access_nonce BLOB NOT NULL, \
+                 encrypted_refresh_token BLOB NOT NULL, \
+                 refresh_nonce BLOB NOT NULL, \
+                 expires_at TEXT, \
+                 last_refresh_at TEXT, \
+                 status TEXT NOT NULL DEFAULT 'active', \
+                 created_at TEXT NOT NULL DEFAULT (datetime('now')), \
+                 updated_at TEXT \
+             )",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    if !pragma_has_column(pool, "codex_accounts", "encrypted_id_token").await {
+        let m32 = include_str!("../migrations/032_codex_id_token.sql");
+        let stripped: String = m32
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for stmt in stripped.split(';') {
+            let trimmed = stmt.trim();
+            if !trimmed.is_empty() {
+                sqlx::query(trimmed).execute(pool).await.unwrap();
+            }
+        }
+    }
+    if !pragma_has_column(pool, "codex_accounts", "last_error").await {
+        sqlx::query(include_str!("../migrations/033_codex_last_error.sql"))
+            .execute(pool)
+            .await
+            .unwrap();
+    }
 }
 
 /// `SELECT COUNT(*) > 0 FROM provider_models WHERE typeof(max_output_tokens)='text'

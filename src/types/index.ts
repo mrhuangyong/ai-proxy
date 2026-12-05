@@ -15,6 +15,8 @@ export interface CodexAccountSummary {
   plan_type: string | null
   expires_at: string | null
   last_refresh_at: string | null
+  /** Last token-refresh failure reason (migration 033); null when healthy. */
+  last_error?: string | null
   /** active | expired | missing (no account bound yet) */
   status: 'active' | 'expired' | 'missing' | string
 }

@@ -59,9 +59,7 @@ mod tests {
     use base64::Engine;
 
     fn make_id_token(payload: &Value) -> String {
-        let encode = |bytes: &[u8]| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
-        };
+        let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         format!(
             "{}.{}.{}",
             encode(br#"{"alg":"RS256","typ":"JWT"}"#),

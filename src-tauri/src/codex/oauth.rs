@@ -127,7 +127,9 @@ pub fn build_authorize_url(pkce: &PkceCodes, state: &str, redirect_uri: &str) ->
 
 #[derive(Deserialize)]
 struct TokenEndpointError {
-    error: Option<String>,
+    /// Some rejections use a plain string (`{"error":"invalid_grant"}`), the
+    /// OpenAI-style rejections an object (`{"error":{"code","message"}}`).
+    error: Option<serde_json::Value>,
     #[serde(default)]
     error_description: Option<String>,
 }
@@ -135,13 +137,36 @@ struct TokenEndpointError {
 fn describe_rejection(status: u16, body: &str) -> String {
     match serde_json::from_str::<TokenEndpointError>(body) {
         Ok(parsed) => {
-            let code = parsed.error.unwrap_or_else(|| "unknown_error".into());
-            match parsed.error_description {
-                Some(desc) if !desc.trim().is_empty() => format!("{}: {}", code, desc),
-                _ => code,
+            // Normalize both shapes to "code: message".
+            let (code, message) = match parsed.error {
+                Some(serde_json::Value::String(s)) => (s, None),
+                Some(obj @ serde_json::Value::Object(_)) => (
+                    obj.get("code")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown_error")
+                        .to_string(),
+                    obj.get("message")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                ),
+                _ => ("unknown_error".to_string(), None),
+            };
+            let description = parsed
+                .error_description
+                .filter(|d| !d.trim().is_empty())
+                .or(message)
+                .unwrap_or_default();
+            if description.trim().is_empty() {
+                code
+            } else {
+                format!("{}: {}", code, description)
             }
         }
-        Err(_) => format!("HTTP {} {}", status, &body.chars().take(200).collect::<String>()),
+        Err(_) => format!(
+            "HTTP {} {}",
+            status,
+            &body.chars().take(200).collect::<String>()
+        ),
     }
 }
 
@@ -222,13 +247,7 @@ pub async fn refresh_tokens(refresh_token: &str) -> Result<TokenSet, RefreshErro
 fn form_urlencoded(pairs: &[(&str, &str)]) -> String {
     pairs
         .iter()
-        .map(|(k, v)| {
-            format!(
-                "{}={}",
-                encode_query_value(k),
-                encode_query_value(v)
-            )
-        })
+        .map(|(k, v)| format!("{}={}", encode_query_value(k), encode_query_value(v)))
         .collect::<Vec<_>>()
         .join("&")
 }
@@ -263,7 +282,9 @@ mod tests {
         let a = generate_state();
         let b = generate_state();
         assert_ne!(a, b);
-        assert!(a.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     }
 
     #[test]
@@ -286,7 +307,10 @@ mod tests {
             "codex_cli_simplified_flow=true",
             &format!("originator={}", super::super::ORIGINATOR),
         ] {
-            assert!(url.contains(needle), "authorize URL missing {needle}: {url}");
+            assert!(
+                url.contains(needle),
+                "authorize URL missing {needle}: {url}"
+            );
         }
     }
 
@@ -294,5 +318,30 @@ mod tests {
     fn form_encoding_is_ordered_and_escaped() {
         let body = form_urlencoded(&[("grant_type", "authorization_code"), ("code", "a b&c")]);
         assert_eq!(body, "grant_type=authorization_code&code=a%20b%26c");
+    }
+
+    #[test]
+    fn rejection_object_form_is_normalized() {
+        // The OpenAI-style body: error as an object with code/message.
+        let described = describe_rejection(
+            401,
+            r#"{"error":{"message":"Invalid refresh token.","type":"invalid_request_error","param":null,"code":"invalid_refresh_token"}}"#,
+        );
+        assert_eq!(described, "invalid_refresh_token: Invalid refresh token.");
+
+        // Classic OAuth shape: error as a plain string + description.
+        let described = describe_rejection(
+            400,
+            r#"{"error":"invalid_grant","error_description":"refresh token expired"}"#,
+        );
+        assert_eq!(described, "invalid_grant: refresh token expired");
+
+        // Plain error string without description.
+        let described = describe_rejection(400, r#"{"error":"invalid_grant"}"#);
+        assert_eq!(described, "invalid_grant");
+
+        // Non-JSON body falls back to the raw snippet.
+        let described = describe_rejection(502, "<html>Bad Gateway</html>");
+        assert!(described.starts_with("HTTP 502"));
     }
 }

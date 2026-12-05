@@ -47,13 +47,22 @@ pub async fn import_bundle(
     // transaction — the old `write_pre_restore_snapshot` was a no-op that lied
     // about saving a snapshot (it computed a bundle then discarded it).
     let int_cols = integer_columns(pool).await?;
+    // codex_accounts (migration 031) is the only optional table: a schema that
+    // predates it must not fail the whole import — codex rows are simply not
+    // restored there (production always runs init_db first, so this only
+    // guards exotic/manual schemas).
+    let has_codex_accounts: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'codex_accounts'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
     let mut tx = pool.begin().await?;
-    for (table, rows) in [
+    let mut tables: Vec<(&str, &Vec<serde_json::Value>)> = vec![
         ("providers", &data.providers),
         ("provider_protocols", &data.provider_protocols),
         ("provider_models", &data.provider_models),
         ("api_keys", &data.api_keys),
-        ("codex_accounts", &data.codex_accounts),
         ("interceptor_rules", &data.interceptor_rules),
         ("virtual_models", &data.virtual_models),
         ("virtual_model_mappings", &data.virtual_model_mappings),
@@ -62,7 +71,11 @@ pub async fn import_bundle(
         ("app_configs", &data.app_configs),
         ("users", &data.users),
         ("settings", &data.settings),
-    ] {
+    ];
+    if has_codex_accounts {
+        tables.push(("codex_accounts", &data.codex_accounts));
+    }
+    for (table, rows) in tables {
         sqlx::query(&format!("DELETE FROM {}", table))
             .execute(&mut *tx)
             .await?;
@@ -240,9 +253,7 @@ fn decrypt_codex_accounts(rows: &mut [serde_json::Value], key: &[u8; 32]) -> Bac
             let ct_b64 = obj.get(blob_col).and_then(|v| v.as_str());
             let nonce_b64 = obj.get(nonce_col).and_then(|v| v.as_str());
             match (ct_b64, nonce_b64) {
-                (Some(ct_b64), Some(nonce_b64))
-                    if !ct_b64.is_empty() && !nonce_b64.is_empty() =>
-                {
+                (Some(ct_b64), Some(nonce_b64)) if !ct_b64.is_empty() && !nonce_b64.is_empty() => {
                     let ct = B64.decode(ct_b64).map_err(|_| BackupError::InvalidFormat)?;
                     let nonce_bytes = B64
                         .decode(nonce_b64)

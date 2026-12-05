@@ -13,7 +13,7 @@ use crate::key::store::{decrypt_api_key, encrypt_api_key};
 
 use super::jwt;
 use super::oauth::{self, RefreshError};
-use super::{REFRESH_MARGIN_SECS, PROVIDER_KIND_CODEX};
+use super::{PROVIDER_KIND_CODEX, REFRESH_MARGIN_SECS};
 
 const NONCE_SIZE: usize = 12;
 
@@ -35,7 +35,12 @@ pub struct CodexAccountRow {
     /// RFC3339 unix timestamp of the access token's expiry (from id_token exp).
     pub expires_at: Option<i64>,
     pub last_refresh_at: Option<String>,
+    /// Last token-refresh failure reason (migration 033); cleared on success.
+    pub last_error: Option<String>,
     pub status: String,
+    /// RFC3339; bumped by every status/token write. Drives the scheduler's
+    /// expired-retry throttle.
+    pub updated_at: Option<String>,
 }
 
 /// Plaintext token set for writing an official `~/.codex/auth.json`.
@@ -59,6 +64,8 @@ pub struct CodexAccountSummary {
     /// RFC3339 display string; null when unknown.
     pub expires_at: Option<String>,
     pub last_refresh_at: Option<String>,
+    /// Last refresh failure reason (migration 033); null/empty when healthy.
+    pub last_error: Option<String>,
     /// `active` | `expired` | `missing` (no account bound yet).
     pub status: String,
 }
@@ -79,14 +86,16 @@ fn row_to_account(row: sqlx::sqlite::SqliteRow) -> CodexAccountRow {
         id_nonce: row.get("id_nonce"),
         expires_at: expires_at.and_then(|s| s.parse::<i64>().ok()),
         last_refresh_at: row.get("last_refresh_at"),
+        last_error: row.get("last_error"),
         status: row.get("status"),
+        updated_at: row.get("updated_at"),
     }
 }
 
 const SELECT_COLUMNS: &str = "id, provider_id, chatgpt_account_id, email, plan_type, \
      encrypted_access_token, access_nonce, encrypted_refresh_token, refresh_nonce, \
      encrypted_id_token, id_nonce, \
-     expires_at, last_refresh_at, status";
+     expires_at, last_refresh_at, last_error, status, updated_at";
 
 pub async fn get_by_provider(provider_id: &str) -> Result<Option<CodexAccountRow>, ProxyError> {
     let pool = crate::db::get_pool().await;
@@ -189,6 +198,7 @@ pub async fn upsert_tokens(
           id_nonce = excluded.id_nonce, \
           expires_at = excluded.expires_at, \
           last_refresh_at = excluded.last_refresh_at, \
+          last_error = NULL, \
           status = 'active', \
           updated_at = excluded.updated_at",
     )
@@ -239,7 +249,7 @@ async fn update_tokens(
           encrypted_access_token = ?, access_nonce = ?, \
           encrypted_refresh_token = ?, refresh_nonce = ?, \
           encrypted_id_token = ?, id_nonce = ?, \
-          expires_at = ?, last_refresh_at = ?, status = 'active', updated_at = ? \
+          expires_at = ?, last_refresh_at = ?, last_error = NULL, status = 'active', updated_at = ? \
          WHERE id = ?",
     )
     .bind(claims.as_ref().and_then(|c| c.chatgpt_account_id.as_deref()))
@@ -273,6 +283,23 @@ pub async fn set_status(account_id: &str, status: &str) -> Result<(), ProxyError
     Ok(())
 }
 
+/// Persist the reason a refresh failed (migration 033). `None` clears it.
+async fn set_last_error(account_id: &str, error: Option<&str>) -> Result<(), ProxyError> {
+    let pool = crate::db::get_pool().await;
+    sqlx::query("UPDATE codex_accounts SET last_error = ?, updated_at = ? WHERE id = ?")
+        .bind(error.map(|e| clamp_error(e)))
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(account_id)
+        .execute(pool)
+        .await
+        .map_err(|e| ProxyError::Database(e))?;
+    Ok(())
+}
+
+fn clamp_error(message: &str) -> String {
+    message.trim().chars().take(300).collect()
+}
+
 /// Frontend-safe summary; `status = 'missing'` when no account is bound.
 pub async fn summary_for_provider(
     provider_id: &str,
@@ -286,6 +313,7 @@ pub async fn summary_for_provider(
             plan_type: None,
             expires_at: None,
             last_refresh_at: None,
+            last_error: None,
             status: "missing".into(),
         }));
     };
@@ -304,6 +332,7 @@ fn summary_of(row: &CodexAccountRow) -> CodexAccountSummary {
             .map(|exp| chrono::DateTime::from_timestamp(exp, 0).map(|dt| dt.to_rfc3339()))
             .flatten(),
         last_refresh_at: row.last_refresh_at.clone(),
+        last_error: row.last_error.clone(),
         status: row.status.clone(),
     }
 }
@@ -355,46 +384,90 @@ fn decrypt_blob(encrypted: &[u8], nonce: &[u8], what: &str) -> Result<String, Pr
     decrypt_api_key(encrypted, &nonce_arr)
 }
 
-/// Resolve a valid bearer token (+ account id) for a Codex provider,
-/// refreshing proactively when the stored token is within the refresh margin
-/// of expiry. Permanently-failed refreshes flip the account to `expired`.
-pub async fn get_valid_access_token(
-    provider_id: &str,
-) -> Result<(String, Option<String>), ProxyError> {
-    let row = get_by_provider(provider_id)
-        .await?
-        .ok_or_else(|| {
-            ProxyError::Provider("Codex 渠道尚未登录，请先在供应商管理中完成登录".into())
-        })?;
-
-    let access = decrypt_blob(&row.encrypted_access_token, &row.access_nonce, "access token")?;
-    let now = chrono::Utc::now().timestamp();
-    let fresh = row.status == "active"
-        && row
-            .expires_at
-            .map(|exp| now < exp - REFRESH_MARGIN_SECS)
-            .unwrap_or(true);
-    if fresh {
-        return Ok((access, row.chatgpt_account_id.clone()));
+/// A stored token is usable as-is: active status and outside the proactive
+/// refresh window.
+fn account_is_fresh(row: &CodexAccountRow) -> bool {
+    if row.status != "active" {
+        return false;
     }
+    let now = chrono::Utc::now().timestamp();
+    row.expires_at
+        .map(|exp| now < exp - REFRESH_MARGIN_SECS)
+        .unwrap_or(true)
+}
 
+/// Outcome of a unified locked refresh attempt.
+enum RefreshOutcome {
+    /// A new token set was fetched (directly or via local-auth recovery).
+    Tokens(oauth::TokenSet),
+    /// Another caller refreshed while we waited on the lock (or the stored
+    /// access token is still valid despite a transient refresh failure) —
+    /// re-read the row instead of erroring.
+    UseStored,
+}
+
+/// Best-effort recovery for a rejected refresh token: when the local official
+/// CLI (`~/.codex/auth.json`) holds a *different* refresh token for the SAME
+/// ChatGPT account, its credentials can re-seed ours. This is exactly the
+/// rotation-sharing scenario — the CLI refreshed first and our copy went stale.
+#[derive(Debug)]
+enum LocalRecovery {
+    /// auth.json holds a different refresh token for the same account.
+    Tokens(oauth::TokenSet),
+    /// auth.json carries the SAME refresh token — it died with ours (stale
+    /// fossil, e.g. the CLI moved to keyring storage or that login rotted).
+    SameDeadToken,
+    /// auth.json belongs to a different ChatGPT account — never hijack.
+    AccountMismatch,
+    /// auth.json missing / unreadable / not ChatGPT-token shaped.
+    Unavailable,
+}
+
+fn try_recover_from_local_auth(row: &CodexAccountRow) -> LocalRecovery {
+    let (tokens, local_account_id) = match crate::codex::login::read_local_auth_tokens() {
+        Ok(pair) => pair,
+        Err(_) => return LocalRecovery::Unavailable,
+    };
+    // Guard: never hijack the channel to a different ChatGPT account. A row
+    // without a stored account id (legacy import) can't be contradicted.
+    if let (Some(stored), Some(local)) = (&row.chatgpt_account_id, &local_account_id) {
+        if stored != local {
+            tracing::info!(
+                "[codex] provider {} local auth.json belongs to a different account; not recovering",
+                row.provider_id
+            );
+            return LocalRecovery::AccountMismatch;
+        }
+    }
+    let Ok(stored_refresh) = decrypt_blob(
+        &row.encrypted_refresh_token,
+        &row.refresh_nonce,
+        "refresh token",
+    ) else {
+        return LocalRecovery::Unavailable;
+    };
+    if tokens.refresh_token == stored_refresh {
+        return LocalRecovery::SameDeadToken;
+    }
+    LocalRecovery::Tokens(tokens)
+}
+
+/// The single refresh path: takes the per-provider lock, re-checks freshness,
+/// performs the grant, and on a permanently-rejected token attempts one
+/// recovery round from the local CLI's auth.json before giving up.
+/// `get_valid_access_token` and `force_refresh` both funnel through here so a
+/// scheduler tick, a manual click and a live request can never double-use the
+/// same refresh token (OpenAI rotates it on every use).
+async fn perform_refresh_locked(provider_id: &str) -> Result<RefreshOutcome, ProxyError> {
     let lock = refresh_lock_for(provider_id).await;
     let _guard = lock.lock().await;
 
-    // Double-check: another request may have refreshed while we waited.
+    // Double-check: another caller may have refreshed while we waited.
     let row = get_by_provider(provider_id).await?.ok_or_else(|| {
         ProxyError::Provider("Codex 渠道尚未登录，请先在供应商管理中完成登录".into())
     })?;
-    let now = chrono::Utc::now().timestamp();
-    let fresh = row.status == "active"
-        && row
-            .expires_at
-            .map(|exp| now < exp - REFRESH_MARGIN_SECS)
-            .unwrap_or(true);
-    if fresh {
-        let access =
-            decrypt_blob(&row.encrypted_access_token, &row.access_nonce, "access token")?;
-        return Ok((access, row.chatgpt_account_id.clone()));
+    if account_is_fresh(&row) {
+        return Ok(RefreshOutcome::UseStored);
     }
 
     let refresh = decrypt_blob(
@@ -406,24 +479,89 @@ pub async fn get_valid_access_token(
         Ok(tokens) => {
             tracing::info!("[codex] provider {} access token refreshed", provider_id);
             update_tokens(&row, &tokens).await?;
-            let claims = jwt::parse_id_token(&tokens.id_token).ok();
-            let account_id = claims
-                .as_ref()
-                .and_then(|c| c.chatgpt_account_id.clone())
-                .or(row.chatgpt_account_id.clone());
-            Ok((tokens.access_token, account_id))
+            Ok(RefreshOutcome::Tokens(tokens))
         }
         Err(RefreshError::Permanent(reason)) => {
-            tracing::warn!(
-                "[codex] provider {} refresh permanently failed: {}",
-                provider_id,
-                reason
-            );
-            let _ = set_status(&row.id, "expired").await;
-            Err(ProxyError::Provider(format!(
-                "Codex 登录已失效（{}），请重新登录",
-                reason
-            )))
+            // The stored refresh token is dead (rotated by the local CLI,
+            // reused after a race, or revoked). Try to re-seed from
+            // ~/.codex/auth.json before declaring the login expired.
+            let recovery = try_recover_from_local_auth(&row);
+            let local_tokens = match recovery {
+                LocalRecovery::Tokens(tokens) => Some(tokens),
+                LocalRecovery::SameDeadToken => {
+                    // auth.json carries the identical (already rejected)
+                    // token — a fossil. Tell the user precisely why import
+                    // cannot save this channel.
+                    let hint = format!(
+                        "刷新失败: {}；本机 ~/.codex/auth.json 中的令牌与本渠道相同且同样已被服务端拒绝（本地 CLI 可能已改用钥匙串保存凭证或该登录已失效），请对本渠道使用「重新登录」走浏览器授权",
+                        reason
+                    );
+                    tracing::warn!("[codex] provider {}: {}", provider_id, hint);
+                    set_status(&row.id, "expired").await?;
+                    set_last_error(&row.id, Some(&hint)).await?;
+                    return Err(ProxyError::Provider(format!(
+                        "Codex 登录已失效（{}），本机 auth.json 凭证同样无效，请重新登录",
+                        reason
+                    )));
+                }
+                LocalRecovery::AccountMismatch => {
+                    let hint = format!(
+                        "刷新失败: {}；本机 ~/.codex/auth.json 属于另一个账号，为避免顶替未自动恢复，请对本渠道使用「重新登录」",
+                        reason
+                    );
+                    tracing::warn!("[codex] provider {}: {}", provider_id, hint);
+                    set_status(&row.id, "expired").await?;
+                    set_last_error(&row.id, Some(&hint)).await?;
+                    return Err(ProxyError::Provider(format!(
+                        "Codex 登录已失效（{}），请重新登录",
+                        reason
+                    )));
+                }
+                LocalRecovery::Unavailable => None,
+            };
+            let Some(local_tokens) = local_tokens else {
+                tracing::warn!(
+                    "[codex] provider {} refresh permanently failed: {}",
+                    provider_id,
+                    reason
+                );
+                set_status(&row.id, "expired").await?;
+                set_last_error(&row.id, Some(&format!("刷新失败: {}", reason))).await?;
+                return Err(ProxyError::Provider(format!(
+                    "Codex 登录已失效（{}），请重新登录",
+                    reason
+                )));
+            };
+            match oauth::refresh_tokens(&local_tokens.refresh_token).await {
+                Ok(tokens) => {
+                    tracing::info!(
+                        "[codex] provider {} recovered credentials from local auth.json",
+                        provider_id
+                    );
+                    upsert_tokens(
+                        provider_id,
+                        &tokens,
+                        row.chatgpt_account_id.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                    Ok(RefreshOutcome::Tokens(tokens))
+                }
+                Err(second_error) => {
+                    let combined = format!(
+                        "刷新失败: {}；本机 auth.json 恢复也失败: {}",
+                        reason, second_error
+                    );
+                    tracing::warn!("[codex] provider {}: {}", provider_id, combined);
+                    set_status(&row.id, "expired").await?;
+                    set_last_error(&row.id, Some(&combined)).await?;
+                    Err(ProxyError::Provider(format!(
+                        "Codex 登录已失效（{}），请重新登录",
+                        reason
+                    )))
+                }
+            }
         }
         Err(RefreshError::Transient(reason)) => {
             // Keep the previous token usable when the failure is transient and
@@ -438,9 +576,56 @@ pub async fn get_valid_access_token(
                     provider_id,
                     reason
                 );
-                return Ok((access, row.chatgpt_account_id.clone()));
+                Ok(RefreshOutcome::UseStored)
+            } else {
+                set_last_error(&row.id, Some(&format!("刷新失败（临时错误）: {}", reason))).await?;
+                Err(ProxyError::Network(format!(
+                    "Codex 令牌刷新失败: {}",
+                    reason
+                )))
             }
-            Err(ProxyError::Network(format!("Codex 令牌刷新失败: {}", reason)))
+        }
+    }
+}
+
+/// Resolve a valid bearer token (+ account id) for a Codex provider,
+/// refreshing proactively when the stored token is within the refresh margin
+/// of expiry. All refreshes go through the per-provider lock.
+pub async fn get_valid_access_token(
+    provider_id: &str,
+) -> Result<(String, Option<String>), ProxyError> {
+    let row = get_by_provider(provider_id).await?.ok_or_else(|| {
+        ProxyError::Provider("Codex 渠道尚未登录，请先在供应商管理中完成登录".into())
+    })?;
+
+    if account_is_fresh(&row) {
+        let access = decrypt_blob(
+            &row.encrypted_access_token,
+            &row.access_nonce,
+            "access token",
+        )?;
+        return Ok((access, row.chatgpt_account_id.clone()));
+    }
+
+    match perform_refresh_locked(provider_id).await? {
+        RefreshOutcome::Tokens(tokens) => {
+            let claims = jwt::parse_id_token(&tokens.id_token).ok();
+            let account_id = claims
+                .as_ref()
+                .and_then(|c| c.chatgpt_account_id.clone())
+                .or(row.chatgpt_account_id.clone());
+            Ok((tokens.access_token, account_id))
+        }
+        RefreshOutcome::UseStored => {
+            let row = get_by_provider(provider_id).await?.ok_or_else(|| {
+                ProxyError::Provider("Codex 渠道尚未登录，请先在供应商管理中完成登录".into())
+            })?;
+            let access = decrypt_blob(
+                &row.encrypted_access_token,
+                &row.access_nonce,
+                "access token",
+            )?;
+            Ok((access, row.chatgpt_account_id.clone()))
         }
     }
 }
@@ -487,8 +672,11 @@ pub async fn tokens_for_auth_json(provider_id: &str) -> Result<OfficialAuthToken
         row.id_nonce.as_ref().unwrap(),
         "id token",
     )?;
-    let access_token =
-        decrypt_blob(&row.encrypted_access_token, &row.access_nonce, "access token")?;
+    let access_token = decrypt_blob(
+        &row.encrypted_access_token,
+        &row.access_nonce,
+        "access token",
+    )?;
     let refresh_token = decrypt_blob(
         &row.encrypted_refresh_token,
         &row.refresh_nonce,
@@ -504,35 +692,61 @@ pub async fn tokens_for_auth_json(provider_id: &str) -> Result<OfficialAuthToken
     })
 }
 
-/// Force a refresh right now (manual "刷新令牌" button). Returns the summary.
+/// Force a refresh right now (manual "刷新令牌" button / scheduler tick).
+/// Goes through the same per-provider lock and local-auth recovery as the
+/// request path, so it can never race another refresh into a rotated token.
+/// Returns the summary.
 pub async fn force_refresh(provider_id: &str) -> Result<CodexAccountSummary, ProxyError> {
+    // Existence check first so an unbound provider reports a precise error.
+    get_by_provider(provider_id)
+        .await?
+        .ok_or_else(|| ProxyError::Provider("该渠道未绑定 Codex 账号".into()))?;
+
+    perform_refresh_locked(provider_id).await?;
+    summary_for_provider(provider_id)
+        .await?
+        .ok_or_else(|| ProxyError::Provider("刷新后读取账号失败".into()))
+}
+
+/// Echo the channel's stored credentials as an official `auth.json`-shaped
+/// document (plaintext). Mirrors the API-key echo used by the provider edit
+/// form; the management API is local-trust, same as that endpoint.
+pub async fn credential_document(provider_id: &str) -> Result<serde_json::Value, ProxyError> {
     let row = get_by_provider(provider_id)
         .await?
         .ok_or_else(|| ProxyError::Provider("该渠道未绑定 Codex 账号".into()))?;
+
+    let access = decrypt_blob(
+        &row.encrypted_access_token,
+        &row.access_nonce,
+        "access token",
+    )?;
     let refresh = decrypt_blob(
         &row.encrypted_refresh_token,
         &row.refresh_nonce,
         "refresh token",
     )?;
-    match oauth::refresh_tokens(&refresh).await {
-        Ok(tokens) => {
-            update_tokens(&row, &tokens).await?;
-            summary_for_provider(provider_id)
-                .await?
-                .ok_or_else(|| ProxyError::Provider("刷新后读取账号失败".into()))
-        }
-        Err(RefreshError::Permanent(reason)) => {
-            let _ = set_status(&row.id, "expired").await;
-            Err(ProxyError::Provider(format!(
-                "刷新失败，登录已失效（{}），请重新登录",
-                reason
-            )))
-        }
-        Err(RefreshError::Transient(reason)) => Err(ProxyError::Network(format!(
-            "刷新失败（临时错误）: {}",
-            reason
-        ))),
-    }
+    let id_token = if row_has_id_token(&row) {
+        decrypt_blob(
+            row.encrypted_id_token.as_ref().unwrap(),
+            row.id_nonce.as_ref().unwrap(),
+            "id token",
+        )?
+    } else {
+        String::new()
+    };
+
+    Ok(serde_json::json!({
+        "OPENAI_API_KEY": null,
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": id_token,
+            "access_token": access,
+            "refresh_token": refresh,
+            "account_id": row.chatgpt_account_id,
+        },
+        "last_refresh": row.last_refresh_at,
+    }))
 }
 
 /// Whether this provider row is a Codex OAuth channel.

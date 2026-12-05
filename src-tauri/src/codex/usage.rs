@@ -125,10 +125,7 @@ fn truncate_body(body: &str) -> String {
 ///
 /// Results are cached per provider for 30 seconds. `force` skips the cache
 /// read but still refreshes the cached entry.
-pub async fn fetch_usage(
-    provider_id: &str,
-    force: bool,
-) -> Result<CodexUsageSnapshot, ProxyError> {
+pub async fn fetch_usage(provider_id: &str, force: bool) -> Result<CodexUsageSnapshot, ProxyError> {
     if !force {
         if let Some(hit) = cache_get_at(provider_id, Instant::now()) {
             return Ok(hit);

@@ -5,7 +5,7 @@
 //! Only one login session is active at a time (the callback port is shared).
 
 use axum::extract::{Query, State};
-use axum::response::{IntoResponse, Html};
+use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use axum::Router;
 use once_cell::sync::Lazy;
@@ -39,8 +39,12 @@ pub enum LoginStatus {
     /// Nested `account` (not flattened): `CodexAccountSummary` also has a
     /// `status` field (`active`/`expired`), which would overwrite this tag
     /// if the summary were inlined — leaving the UI stuck on "pending".
-    Completed { account: CodexAccountSummary },
-    Failed { error: String },
+    Completed {
+        account: CodexAccountSummary,
+    },
+    Failed {
+        error: String,
+    },
 }
 
 pub struct LoginSession {
@@ -126,7 +130,10 @@ pub async fn start_login(provider_id: &str) -> Result<(String, String), ProxyErr
         port,
         status: Mutex::new(LoginStatus::Pending),
     });
-    SESSIONS.lock().await.insert(login_id.clone(), session.clone());
+    SESSIONS
+        .lock()
+        .await
+        .insert(login_id.clone(), session.clone());
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     {
@@ -199,14 +206,18 @@ async fn handle_callback(
             .map(|d| format!(": {}", d))
             .unwrap_or_default();
         let message = format!("授权失败 {}{}", error, description);
-        *session.status.lock().await = LoginStatus::Failed { error: message.clone() };
+        *session.status.lock().await = LoginStatus::Failed {
+            error: message.clone(),
+        };
         cancel_active_session(&session.login_id).await;
         return Html(login_error_html(&message));
     }
 
     let Some(code) = params.get("code").filter(|c| !c.is_empty()) else {
         let message = String::from("回调缺少授权码，登录未完成");
-        *session.status.lock().await = LoginStatus::Failed { error: message.clone() };
+        *session.status.lock().await = LoginStatus::Failed {
+            error: message.clone(),
+        };
         cancel_active_session(&session.login_id).await;
         return Html(login_error_html(&message));
     };
@@ -220,7 +231,9 @@ async fn handle_callback(
         // State mismatch is not fatal for a *different* pending session's
         // straggler callback, but we do fail this login.
         let message = String::from("回调 state 校验失败，请重新发起登录");
-        *session.status.lock().await = LoginStatus::Failed { error: message.clone() };
+        *session.status.lock().await = LoginStatus::Failed {
+            error: message.clone(),
+        };
         cancel_active_session(&session.login_id).await;
         return Html(login_error_html(&message));
     }
@@ -228,15 +241,7 @@ async fn handle_callback(
     match oauth::exchange_code(code, &session.redirect_uri, &session.pkce).await {
         Ok(tokens) => {
             let claims = jwt::parse_id_token(&tokens.id_token).ok();
-            match store::upsert_tokens(
-                &session.provider_id,
-                &tokens,
-                None,
-                None,
-                None,
-            )
-            .await
-            {
+            match store::upsert_tokens(&session.provider_id, &tokens, None, None, None).await {
                 Ok(summary) => {
                     let email = summary.email.clone().unwrap_or_else(|| "未知账号".into());
                     tracing::info!(
@@ -244,17 +249,21 @@ async fn handle_callback(
                         session.provider_id,
                         email
                     );
-                    *session.status.lock().await =
-                        LoginStatus::Completed { account: summary };
+                    *session.status.lock().await = LoginStatus::Completed { account: summary };
                     cancel_active_session(&session.login_id).await;
                     Html(login_success_html(
                         email.as_str(),
-                        claims.as_ref().and_then(|c| c.plan_type.as_deref()).unwrap_or(""),
+                        claims
+                            .as_ref()
+                            .and_then(|c| c.plan_type.as_deref())
+                            .unwrap_or(""),
                     ))
                 }
                 Err(e) => {
                     let message = format!("凭证保存失败: {}", e);
-                    *session.status.lock().await = LoginStatus::Failed { error: message.clone() };
+                    *session.status.lock().await = LoginStatus::Failed {
+                        error: message.clone(),
+                    };
                     cancel_active_session(&session.login_id).await;
                     Html(login_error_html(&message))
                 }
@@ -262,7 +271,9 @@ async fn handle_callback(
         }
         Err(e) => {
             let message = format!("授权码交换失败: {}", e);
-            *session.status.lock().await = LoginStatus::Failed { error: message.clone() };
+            *session.status.lock().await = LoginStatus::Failed {
+                error: message.clone(),
+            };
             cancel_active_session(&session.login_id).await;
             Html(login_error_html(&message))
         }
@@ -273,7 +284,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 async fn cancel_active_session(login_id: &str) {
@@ -291,7 +305,13 @@ pub async fn cancel_active(reason: &str) {
     let mut active = ACTIVE.lock().await;
     if let Some(a) = active.take() {
         let _ = a.shutdown_tx.send(true);
-        set_status(&a.login_id, LoginStatus::Failed { error: reason.to_string() }).await;
+        set_status(
+            &a.login_id,
+            LoginStatus::Failed {
+                error: reason.to_string(),
+            },
+        )
+        .await;
     }
 }
 
@@ -300,13 +320,13 @@ pub async fn login_status(login_id: &str) -> Option<LoginStatus> {
     get_status(login_id).await
 }
 
-/// Import credentials from the local official Codex CLI login
-/// (`~/.codex/auth.json`) into a provider's account row.
-pub async fn import_from_local_auth(provider_id: &str) -> Result<CodexAccountSummary, ProxyError> {
-    let home = dirs::home_dir()
-        .ok_or_else(|| ProxyError::Config("无法定位用户主目录".into()))?;
+/// Read the local official Codex CLI login (`~/.codex/auth.json`) into a
+/// token set + account id. Shared by the manual import endpoint and the
+/// automatic recovery path when a stored refresh token is rejected.
+pub fn read_local_auth_tokens() -> Result<(oauth::TokenSet, Option<String>), ProxyError> {
+    let home = dirs::home_dir().ok_or_else(|| ProxyError::Config("无法定位用户主目录".into()))?;
     let path = home.join(".codex").join("auth.json");
-    let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
+    let content = std::fs::read_to_string(&path).map_err(|e| {
         ProxyError::Config(format!(
             "读取本机 Codex 登录失败（{}）: {}。请确认本机 codex CLI 已用 ChatGPT 账号登录",
             path.display(),
@@ -321,7 +341,8 @@ pub async fn import_from_local_auth(provider_id: &str) -> Result<CodexAccountSum
         .filter(|t| t.is_object())
         .ok_or_else(|| {
             ProxyError::Config(
-                "auth.json 中没有 ChatGPT OAuth tokens（本机 codex 可能使用 API Key 模式登录）".into(),
+                "auth.json 中没有 ChatGPT OAuth tokens（本机 codex 可能使用 API Key 模式登录）"
+                    .into(),
             )
         })?;
     let token_set = oauth::TokenSet {
@@ -344,16 +365,106 @@ pub async fn import_from_local_auth(provider_id: &str) -> Result<CodexAccountSum
     let account_id = tokens_obj
         .get("account_id")
         .and_then(|v| v.as_str())
-        .unwrap_or_default();
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        // auth.json's account_id is authoritative, but fall back to the
+        // id_token claims when the CLI stored it elsewhere.
+        .or_else(|| {
+            super::jwt::parse_id_token(&token_set.id_token)
+                .ok()
+                .and_then(|c| c.chatgpt_account_id)
+        });
+    Ok((token_set, account_id))
+}
 
-    store::upsert_tokens(
-        provider_id,
-        &token_set,
-        if account_id.is_empty() { None } else { Some(account_id) },
-        None,
-        None,
-    )
-    .await
+/// Parse a user-supplied credential value into a token set + account id.
+/// Accepts a JSON string (a full auth.json document or the tokens object as
+/// text) or an already-parsed object of either shape.
+pub fn parse_credential_value(
+    value: &serde_json::Value,
+) -> Result<(oauth::TokenSet, Option<String>), ProxyError> {
+    let parsed: serde_json::Value = match value {
+        serde_json::Value::String(text) => serde_json::from_str(text.trim())
+            .map_err(|e| ProxyError::Config(format!("凭证 JSON 解析失败: {}", e)))?,
+        other => other.clone(),
+    };
+
+    let tokens_obj = if parsed.get("tokens").map(|t| t.is_object()).unwrap_or(false) {
+        parsed.get("tokens").unwrap()
+    } else if parsed.is_object() {
+        &parsed
+    } else {
+        return Err(ProxyError::Config("凭证 JSON 必须是对象".into()));
+    };
+
+    let missing = |field: &str| ProxyError::Config(format!("凭证 JSON 缺少 tokens.{}", field));
+    let token_set = oauth::TokenSet {
+        id_token: tokens_obj
+            .get("id_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| missing("id_token"))?
+            .to_string(),
+        access_token: tokens_obj
+            .get("access_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| missing("access_token"))?
+            .to_string(),
+        refresh_token: tokens_obj
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| missing("refresh_token"))?
+            .to_string(),
+    };
+    let account_id = tokens_obj
+        .get("account_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            super::jwt::parse_id_token(&token_set.id_token)
+                .ok()
+                .and_then(|c| c.chatgpt_account_id)
+        });
+    if account_id.is_none() {
+        return Err(ProxyError::Config(
+            "id_token 无法解析出 ChatGPT 账号（请确认粘贴的是 ChatGPT OAuth 凭证而非 API Key）"
+                .into(),
+        ));
+    }
+    Ok((token_set, account_id))
+}
+
+/// Parse a user-pasted credential JSON string.
+pub fn parse_credential_json(text: &str) -> Result<(oauth::TokenSet, Option<String>), ProxyError> {
+    parse_credential_value(&serde_json::Value::String(text.to_string()))
+}
+
+/// Import credentials from the local official Codex CLI login
+/// (`~/.codex/auth.json`) into a provider's account row.
+pub async fn import_from_local_auth(provider_id: &str) -> Result<CodexAccountSummary, ProxyError> {
+    let (token_set, account_id) = read_local_auth_tokens()?;
+    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
+}
+
+/// Bind user-pasted credential JSON to a provider's account row.
+pub async fn import_credential_json(
+    provider_id: &str,
+    credential_json: &str,
+) -> Result<CodexAccountSummary, ProxyError> {
+    let (token_set, account_id) = parse_credential_json(credential_json)?;
+    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
+}
+
+/// Bind a credential value (string or object) to a provider's account row.
+pub async fn import_credential_value(
+    provider_id: &str,
+    credential: serde_json::Value,
+) -> Result<CodexAccountSummary, ProxyError> {
+    let (token_set, account_id) = parse_credential_value(&credential)?;
+    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
 }
 
 fn login_success_html(email: &str, plan: &str) -> String {
@@ -428,6 +539,7 @@ fn html_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
 
     #[test]
     fn constant_time_eq_basics() {
@@ -447,6 +559,7 @@ mod tests {
                 plan_type: Some("plus".into()),
                 expires_at: None,
                 last_refresh_at: None,
+                last_error: None,
                 status: "active".into(),
             },
         };
@@ -463,5 +576,74 @@ mod tests {
         assert!(!html.contains("<script>"));
         let err = login_error_html("boom & <bad>");
         assert!(err.contains("boom &amp; &lt;bad&gt;"));
+    }
+
+    fn sample_id_token() -> String {
+        let encode = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+        let payload = serde_json::json!({
+            "exp": 1_800_000_000i64,
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acc-paste" }
+        });
+        format!(
+            "{}.{}.{}",
+            encode(br#"{"alg":"RS256"}"#),
+            encode(serde_json::to_string(&payload).unwrap().as_bytes()),
+            "sig"
+        )
+    }
+
+    #[test]
+    fn parse_credential_json_accepts_full_auth_json_shape() {
+        let text = serde_json::json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "id_token": sample_id_token(),
+                "access_token": "at",
+                "refresh_token": "rt",
+                "account_id": "acc-explicit"
+            }
+        })
+        .to_string();
+        let (tokens, account) = parse_credential_json(&text).unwrap();
+        assert_eq!(tokens.access_token, "at");
+        assert_eq!(tokens.refresh_token, "rt");
+        // Explicit account_id wins over the id_token claim.
+        assert_eq!(account.as_deref(), Some("acc-explicit"));
+    }
+
+    #[test]
+    fn parse_credential_json_accepts_bare_tokens_object() {
+        let text = serde_json::json!({
+            "id_token": sample_id_token(),
+            "access_token": "at2",
+            "refresh_token": "rt2"
+        })
+        .to_string();
+        let (tokens, account) = parse_credential_json(&text).unwrap();
+        assert_eq!(tokens.access_token, "at2");
+        // account_id falls back to the id_token claim.
+        assert_eq!(account.as_deref(), Some("acc-paste"));
+    }
+
+    #[test]
+    fn parse_credential_json_rejects_bad_input() {
+        // Missing refresh_token.
+        let bad =
+            serde_json::json!({ "id_token": sample_id_token(), "access_token": "a" }).to_string();
+        assert!(parse_credential_json(&bad).is_err());
+        // Not JSON at all.
+        assert!(parse_credential_json("hello").is_err());
+        // API-key style auth.json (no tokens object).
+        let apikey =
+            serde_json::json!({ "OPENAI_API_KEY": "sk-x", "auth_mode": "apikey" }).to_string();
+        assert!(parse_credential_json(&apikey).is_err());
+        // Garbage id_token (no account claim).
+        let bad_id = serde_json::json!({
+            "id_token": "not.a.jwt",
+            "access_token": "a",
+            "refresh_token": "r"
+        })
+        .to_string();
+        assert!(parse_credential_json(&bad_id).is_err());
     }
 }

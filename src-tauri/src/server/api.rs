@@ -111,8 +111,7 @@ async fn list_providers() -> Result<Json<ApiResponse<Vec<ProviderWithCodex>>>, J
         Ok(providers) => {
             let mut out = Vec::with_capacity(providers.len());
             for provider in providers {
-                let codex_account = if provider.provider_kind == crate::codex::PROVIDER_KIND_CODEX
-                {
+                let codex_account = if provider.provider_kind == crate::codex::PROVIDER_KIND_CODEX {
                     crate::codex::store::summary_for_provider(&provider.id)
                         .await
                         .map_err(|e| err_json(e.to_string()))?
@@ -293,8 +292,8 @@ async fn create_provider(
         return Err(err_json(format!("供应商名称 '{}' 已存在", body.name)));
     }
 
-    let is_codex = normalize_provider_kind(body.provider_kind.as_deref())
-        == crate::codex::PROVIDER_KIND_CODEX;
+    let is_codex =
+        normalize_provider_kind(body.provider_kind.as_deref()) == crate::codex::PROVIDER_KIND_CODEX;
 
     // Codex OAuth channels are fixed-shape: official ChatGPT backend over the
     // Responses wire. Ignore caller-supplied base_url/format/endpoint when
@@ -306,7 +305,11 @@ async fn create_provider(
             Some(crate::codex::DEFAULT_ENDPOINT_PATH.to_string()),
         )
     } else {
-        (body.base_url.clone(), body.format.clone(), body.endpoint_path.clone())
+        (
+            body.base_url.clone(),
+            body.format.clone(),
+            body.endpoint_path.clone(),
+        )
     };
 
     sqlx::query(
@@ -365,7 +368,8 @@ async fn create_provider(
         return Err(err_json("API Key 不能为空"));
     }
     if !body.api_key.is_empty() {
-        let (encrypted, nonce) = encrypt_api_key(&body.api_key).map_err(|e| err_json(e.to_string()))?;
+        let (encrypted, nonce) =
+            encrypt_api_key(&body.api_key).map_err(|e| err_json(e.to_string()))?;
         let key_id = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO api_keys (id, provider_id, label, encrypted_key, nonce) VALUES (?, ?, ?, ?, ?)")
             .bind(&key_id).bind(&id).bind(&body.name).bind(&encrypted).bind(&nonce.as_slice())
@@ -1567,9 +1571,7 @@ async fn stored_provider_key(
 async fn probe_models(
     axum::Json(body): axum::Json<ProbeModelsBody>,
 ) -> Result<Json<ApiResponse<ProbeModelsResult>>, Json<ApiError>> {
-    if normalize_provider_kind(body.provider_kind.as_deref())
-        == crate::codex::PROVIDER_KIND_CODEX
-    {
+    if normalize_provider_kind(body.provider_kind.as_deref()) == crate::codex::PROVIDER_KIND_CODEX {
         return Ok(probe_fail(
             "Codex 官方渠道不支持探测模型，请手动维护模型列表",
             None,
@@ -2622,6 +2624,24 @@ async fn codex_import_local(
     Ok(ok(summary))
 }
 
+#[derive(Deserialize)]
+struct CodexImportJsonBody {
+    provider_id: String,
+    /// Full official `auth.json` document or the inner `tokens` object —
+    /// either as a JSON string or as an inline object.
+    credential_json: serde_json::Value,
+}
+
+async fn codex_import_json(
+    axum::Json(body): axum::Json<CodexImportJsonBody>,
+) -> Result<Json<ApiResponse<crate::codex::store::CodexAccountSummary>>, Json<ApiError>> {
+    let summary =
+        crate::codex::login::import_credential_value(&body.provider_id, body.credential_json)
+            .await
+            .map_err(|e| err_json(e.to_string()))?;
+    Ok(ok(summary))
+}
+
 async fn codex_account_refresh(
     Path(provider_id): Path<String>,
 ) -> Result<Json<ApiResponse<crate::codex::store::CodexAccountSummary>>, Json<ApiError>> {
@@ -2629,6 +2649,17 @@ async fn codex_account_refresh(
         .await
         .map_err(|e| err_json(e.to_string()))?;
     Ok(ok(summary))
+}
+
+/// Echo the channel's stored credentials as an auth.json-shaped document
+/// (plaintext — local-trust management API, mirrors the api-key echo).
+async fn codex_account_credential(
+    Path(provider_id): Path<String>,
+) -> Result<Json<ApiResponse<serde_json::Value>>, Json<ApiError>> {
+    let doc = crate::codex::store::credential_document(&provider_id)
+        .await
+        .map_err(|e| err_json(e.to_string()))?;
+    Ok(ok(doc))
 }
 
 #[derive(Deserialize)]
@@ -2646,12 +2677,13 @@ async fn codex_account_usage(
     Query(q): Query<CodexUsageQuery>,
 ) -> Result<Json<ApiResponse<crate::codex::usage::CodexUsageSnapshot>>, Json<ApiError>> {
     let pool = get_pool().await;
-    let kind: Option<String> =
-        sqlx::query_scalar("SELECT COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?")
-            .bind(&provider_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| err_json(e.to_string()))?;
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?",
+    )
+    .bind(&provider_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err_json(e.to_string()))?;
     match kind.as_deref() {
         None => return Err(err_json("供应商不存在")),
         Some(k) if k != crate::codex::PROVIDER_KIND_CODEX => {
@@ -2681,12 +2713,13 @@ async fn codex_account_apply_local(
     Path(provider_id): Path<String>,
 ) -> Result<Json<ApiResponse<crate::apps::config::ApplyLocalResult>>, Json<ApiError>> {
     let pool = get_pool().await;
-    let kind: Option<String> =
-        sqlx::query_scalar("SELECT COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?")
-            .bind(&provider_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| err_json(e.to_string()))?;
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?",
+    )
+    .bind(&provider_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err_json(e.to_string()))?;
     match kind.as_deref() {
         None => return Err(err_json("供应商不存在")),
         Some(k) if k != crate::codex::PROVIDER_KIND_CODEX => {
@@ -2803,10 +2836,7 @@ pub fn api_routes() -> axum::Router {
         )
         .route("/sync/last", axum::routing::get(sync_last_status))
         // Codex OAuth channel management
-        .route(
-            "/codex/login/start",
-            axum::routing::post(codex_login_start),
-        )
+        .route("/codex/login/start", axum::routing::post(codex_login_start))
         .route(
             "/codex/login/:login_id/status",
             axum::routing::get(codex_login_status),
@@ -2819,9 +2849,14 @@ pub fn api_routes() -> axum::Router {
             "/codex/import-local",
             axum::routing::post(codex_import_local),
         )
+        .route("/codex/import-json", axum::routing::post(codex_import_json))
         .route(
             "/codex/accounts/:provider_id/refresh",
             axum::routing::post(codex_account_refresh),
+        )
+        .route(
+            "/codex/accounts/:provider_id/credential",
+            axum::routing::get(codex_account_credential),
         )
         .route(
             "/codex/accounts/:provider_id/usage",
