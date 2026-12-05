@@ -490,10 +490,7 @@ pub async fn apply_official_credentials_to_local(
 
         if !model_is_official {
             if let Some(first) = official_models.first() {
-                config.insert(
-                    "model".to_string(),
-                    toml::Value::String(first.clone()),
-                );
+                config.insert("model".to_string(), toml::Value::String(first.clone()));
                 chosen_model = Some(first.clone());
             } else {
                 config.remove("model");

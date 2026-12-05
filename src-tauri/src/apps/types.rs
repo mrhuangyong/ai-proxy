@@ -184,9 +184,18 @@ mod tests {
 
     #[test]
     fn auth_mode_parse_and_legacy_flag() {
-        assert_eq!(CodexAuthMode::from_str("apikey"), Some(CodexAuthMode::Apikey));
-        assert_eq!(CodexAuthMode::from_str("preserve"), Some(CodexAuthMode::Preserve));
-        assert_eq!(CodexAuthMode::from_str("inject"), Some(CodexAuthMode::Inject));
+        assert_eq!(
+            CodexAuthMode::from_str("apikey"),
+            Some(CodexAuthMode::Apikey)
+        );
+        assert_eq!(
+            CodexAuthMode::from_str("preserve"),
+            Some(CodexAuthMode::Preserve)
+        );
+        assert_eq!(
+            CodexAuthMode::from_str("inject"),
+            Some(CodexAuthMode::Inject)
+        );
         assert_eq!(CodexAuthMode::from_str("nope"), None);
         assert_eq!(
             CodexAuthMode::from_preserve_flag(true),

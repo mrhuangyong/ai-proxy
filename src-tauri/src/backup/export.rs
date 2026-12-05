@@ -208,10 +208,12 @@ fn encrypt_codex_accounts(rows: &mut [serde_json::Value], key: &[u8; 32]) -> Bac
                 (Some(enc_b64), Some(nonce_b64))
                     if !enc_b64.is_empty() && !nonce_b64.is_empty() =>
                 {
-                    let enc_blob =
-                        B64.decode(enc_b64).map_err(|_| BackupError::InvalidFormat)?;
-                    let nonce_blob =
-                        B64.decode(nonce_b64).map_err(|_| BackupError::InvalidFormat)?;
+                    let enc_blob = B64
+                        .decode(enc_b64)
+                        .map_err(|_| BackupError::InvalidFormat)?;
+                    let nonce_blob = B64
+                        .decode(nonce_b64)
+                        .map_err(|_| BackupError::InvalidFormat)?;
                     let nonce_arr: [u8; 12] = nonce_blob
                         .as_slice()
                         .try_into()

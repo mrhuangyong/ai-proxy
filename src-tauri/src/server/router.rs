@@ -52,7 +52,10 @@ pub fn create_router() -> Router {
         )
         .route("/v1beta/models/:model", post(handlers::handle_gemini))
         // gpt-image relay (Codex ChatGPT backend Images API)
-        .route("/v1/images/generations", post(images::handle_image_generation))
+        .route(
+            "/v1/images/generations",
+            post(images::handle_image_generation),
+        )
         .route("/v1/images/edits", post(images::handle_image_edit))
         .layer(middleware::from_fn(auth_middleware));
 

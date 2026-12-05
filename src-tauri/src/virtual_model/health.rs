@@ -82,14 +82,14 @@ async fn probe(provider_id: &str, model_name: &str, max_tokens: u32) -> Result<(
 
     // Resolve base url & format for this provider.
     let pool = get_pool().await;
-    let row: Option<(String, String, String)> =
-        sqlx::query_as("SELECT base_url, format, COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?")
-            .bind(provider_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|e| format!("db: {}", e))?;
-    let (base_url, format, provider_kind) =
-        row.ok_or_else(|| "provider not found".to_string())?;
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT base_url, format, COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?",
+    )
+    .bind(provider_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| format!("db: {}", e))?;
+    let (base_url, format, provider_kind) = row.ok_or_else(|| "provider not found".to_string())?;
 
     let mut extra = std::collections::HashMap::new();
     let api_key: String = if provider_kind == crate::codex::PROVIDER_KIND_CODEX {

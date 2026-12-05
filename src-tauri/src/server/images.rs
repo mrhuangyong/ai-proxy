@@ -54,18 +54,26 @@ async fn resolve_images_provider(
         .ok()
         .flatten();
         if let Some((id, name, base_url)) = row {
-            return Ok((id, name, base_url, json_model.unwrap_or_default().to_string()));
+            return Ok((
+                id,
+                name,
+                base_url,
+                json_model.unwrap_or_default().to_string(),
+            ));
         }
     }
 
     // 2. Normal model routing (supports `provider/model` and provider_models
     //    entries the user may have added for image models).
     if let Some(model) = json_model.filter(|m| !m.is_empty()) {
-        if let Ok(route) =
-            crate::provider::manager::ProviderManager::find_for_model(model).await
-        {
+        if let Ok(route) = crate::provider::manager::ProviderManager::find_for_model(model).await {
             if route.provider_kind == crate::codex::PROVIDER_KIND_CODEX {
-                return Ok((route.provider_id, route.provider_name, route.base_url, model.to_string()));
+                return Ok((
+                    route.provider_id,
+                    route.provider_name,
+                    route.base_url,
+                    model.to_string(),
+                ));
             }
         }
     }
@@ -112,28 +120,22 @@ async fn relay(
     let json_model: Option<String> = if path_segment.contains("generations") {
         serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
-            .and_then(|v| {
-                v.get("model")
-                    .and_then(|m| m.as_str())
-                    .map(str::to_string)
-            })
+            .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
     } else {
         None
     };
 
-    let (provider_id, provider_name, base_url, model) = match resolve_images_provider(hint, json_model.as_deref()).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
-    };
+    let (provider_id, provider_name, base_url, model) =
+        match resolve_images_provider(hint, json_model.as_deref()).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
 
     let mut extra_headers = std::collections::HashMap::new();
     let bearer = match crate::codex::store::get_valid_access_token(&provider_id).await {
         Ok((token, account_id)) => {
             if let Some(acc) = account_id.filter(|a| !a.is_empty()) {
-                extra_headers.insert(
-                    crate::codex::HEADER_CHATGPT_ACCOUNT_ID.to_string(),
-                    acc,
-                );
+                extra_headers.insert(crate::codex::HEADER_CHATGPT_ACCOUNT_ID.to_string(), acc);
             }
             extra_headers.insert(
                 crate::codex::HEADER_OPENAI_BETA.to_string(),

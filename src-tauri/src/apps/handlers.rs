@@ -409,11 +409,13 @@ pub async fn launch_app(
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind("codex_preserve_auth")
-        .bind(if auth_mode == crate::apps::types::CodexAuthMode::Preserve {
-            "true"
-        } else {
-            "false"
-        })
+        .bind(
+            if auth_mode == crate::apps::types::CodexAuthMode::Preserve {
+                "true"
+            } else {
+                "false"
+            },
+        )
         .execute(pool)
         .await;
         if let Some(ref pid) = inject_provider_id {
@@ -428,20 +430,19 @@ pub async fn launch_app(
         }
     }
 
-    let official_tokens = if app_type.is_codex()
-        && auth_mode == crate::apps::types::CodexAuthMode::Inject
-    {
-        let pid = inject_provider_id.as_deref().ok_or_else(|| {
-            err_json("注入官方凭证需要选择已登录的 Codex 供应商账号".to_string())
-        })?;
-        Some(
-            crate::codex::store::tokens_for_auth_json(pid)
-                .await
-                .map_err(|e| err_json(e.to_string()))?,
-        )
-    } else {
-        None
-    };
+    let official_tokens =
+        if app_type.is_codex() && auth_mode == crate::apps::types::CodexAuthMode::Inject {
+            let pid = inject_provider_id.as_deref().ok_or_else(|| {
+                err_json("注入官方凭证需要选择已登录的 Codex 供应商账号".to_string())
+            })?;
+            Some(
+                crate::codex::store::tokens_for_auth_json(pid)
+                    .await
+                    .map_err(|e| err_json(e.to_string()))?,
+            )
+        } else {
+            None
+        };
 
     let write_result = if app_type == AppType::OpenCodeCli {
         let models = body.models.as_deref().unwrap_or(&[]);

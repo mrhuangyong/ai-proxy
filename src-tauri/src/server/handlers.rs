@@ -685,89 +685,19 @@ pub(crate) async fn handle_proxy_inner(
     // Codex OAuth providers keep no static `api_keys` rows — their bearer is
     // the refreshed OAuth token resolved further below. Skip key rotation
     // entirely for them.
-    let api_key: String =
-        if route.provider_kind == crate::codex::PROVIDER_KIND_CODEX {
-            tracing::info!(
-                "[codex] provider {} uses OAuth credentials; skipping static key rotation",
-                route.provider_id
-            );
-            String::new()
-        } else {
-            let selected_key =
-                match KeyRotation::get_next_key(&route.provider_id, &RotationStrategy::LeastUsed)
-                    .await
-                {
-                    Ok(k) => k,
-                    Err(e) => {
-                        let err_msg = format!("key rotation error: {}", e);
-                        if let Err(le) = log_request_entry(
-                            &request_id,
-                            &client_format,
-                            &route.provider_name,
-                            &route.target_format,
-                            &client_model,
-                            &route.target_model,
-                            ir_request.stream,
-                            500,
-                            start.elapsed().as_millis() as i64,
-                            Some(&err_msg),
-                            0,
-                            0,
-                            0,
-                            None,
-                            None,
-                            None,
-                            0,
-                            None,
-                            client_user_agent.as_deref(),
-                            false,
-                        )
-                        .await
-                        {
-                            tracing::error!("Early error logging failed: {}", le);
-                        }
-                        return e.into_response();
-                    }
-                };
-
-            let nonce_slice: Vec<u8> = selected_key.nonce;
-            let mut nonce_array = [0u8; 12];
-            if nonce_slice.len() == 12 {
-                nonce_array.copy_from_slice(&nonce_slice);
-            } else {
-                if let Err(le) = log_request_entry(
-                    &request_id,
-                    &client_format,
-                    &route.provider_name,
-                    &route.target_format,
-                    &client_model,
-                    &route.target_model,
-                    ir_request.stream,
-                    500,
-                    start.elapsed().as_millis() as i64,
-                    Some("invalid nonce length"),
-                    0,
-                    0,
-                    0,
-                    None,
-                    None,
-                    None,
-                    0,
-                    None,
-                    client_user_agent.as_deref(),
-                    false,
-                )
-                .await
-                {
-                    tracing::error!("Early error logging failed: {}", le);
-                }
-                return ProxyError::KeyManagement("invalid nonce length".into()).into_response();
-            }
-
-            match decrypt_api_key(&selected_key.encrypted_key, &nonce_array) {
+    let api_key: String = if route.provider_kind == crate::codex::PROVIDER_KIND_CODEX {
+        tracing::info!(
+            "[codex] provider {} uses OAuth credentials; skipping static key rotation",
+            route.provider_id
+        );
+        String::new()
+    } else {
+        let selected_key =
+            match KeyRotation::get_next_key(&route.provider_id, &RotationStrategy::LeastUsed).await
+            {
                 Ok(k) => k,
                 Err(e) => {
-                    let err_msg = format!("key decryption error: {}", e);
+                    let err_msg = format!("key rotation error: {}", e);
                     if let Err(le) = log_request_entry(
                         &request_id,
                         &client_format,
@@ -796,8 +726,76 @@ pub(crate) async fn handle_proxy_inner(
                     }
                     return e.into_response();
                 }
+            };
+
+        let nonce_slice: Vec<u8> = selected_key.nonce;
+        let mut nonce_array = [0u8; 12];
+        if nonce_slice.len() == 12 {
+            nonce_array.copy_from_slice(&nonce_slice);
+        } else {
+            if let Err(le) = log_request_entry(
+                &request_id,
+                &client_format,
+                &route.provider_name,
+                &route.target_format,
+                &client_model,
+                &route.target_model,
+                ir_request.stream,
+                500,
+                start.elapsed().as_millis() as i64,
+                Some("invalid nonce length"),
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                0,
+                None,
+                client_user_agent.as_deref(),
+                false,
+            )
+            .await
+            {
+                tracing::error!("Early error logging failed: {}", le);
             }
-        };
+            return ProxyError::KeyManagement("invalid nonce length".into()).into_response();
+        }
+
+        match decrypt_api_key(&selected_key.encrypted_key, &nonce_array) {
+            Ok(k) => k,
+            Err(e) => {
+                let err_msg = format!("key decryption error: {}", e);
+                if let Err(le) = log_request_entry(
+                    &request_id,
+                    &client_format,
+                    &route.provider_name,
+                    &route.target_format,
+                    &client_model,
+                    &route.target_model,
+                    ir_request.stream,
+                    500,
+                    start.elapsed().as_millis() as i64,
+                    Some(&err_msg),
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    0,
+                    None,
+                    client_user_agent.as_deref(),
+                    false,
+                )
+                .await
+                {
+                    tracing::error!("Early error logging failed: {}", le);
+                }
+                return e.into_response();
+            }
+        }
+    };
 
     // Inject custom upstream User-Agent (provider override > global > passthrough client UA).
     {
@@ -875,9 +873,7 @@ pub(crate) async fn handle_proxy_inner(
                     // Codex providers carry the refreshed OAuth token here;
                     // passthrough falls back to it because their api_keys
                     // pool is empty by design.
-                    api_key: codex_bearer
-                        .clone()
-                        .unwrap_or_else(|| api_key.clone()),
+                    api_key: codex_bearer.clone().unwrap_or_else(|| api_key.clone()),
                     endpoint_override: endpoint_override.map(String::from),
                     failover_ctx: failover_ctx.clone(),
                     request_id: request_id.clone(),
