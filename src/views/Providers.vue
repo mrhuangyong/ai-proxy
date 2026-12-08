@@ -8,193 +8,244 @@
     </div>
 
     <n-spin :show="loading">
-      <div class="provider-grid">
+      <div ref="gridRef" class="provider-grid-wrap">
         <div
-          v-for="p in providers"
-          :key="p.id"
-          class="provider-card"
-          :class="{
-            'provider-card--disabled': !p.enabled,
-            'provider-card--codex': isCodexProvider(p),
-          }"
-          :data-format="p.format"
+          v-for="section in providerSections"
+          v-show="section.items.length > 0"
+          :key="section.key"
+          class="provider-section"
+          :data-kind="section.key"
         >
-          <div class="provider-card-bar" />
-          <div class="provider-card-header">
-            <div class="provider-card-title">
-              <span class="provider-card-name" :title="p.name">{{ p.name }}</span>
-              <div class="provider-card-badges">
-                <n-tag
-                  v-if="isCodexProvider(p)"
-                  size="small"
-                  type="success"
-                  round
-                >
-                  Codex 官方
-                </n-tag>
-                <n-tag
-                  v-for="f in providerFormats(p)"
-                  :key="f"
-                  size="small"
-                  :type="formatColorMap[f] || 'default'"
-                  round
-                >
-                  {{ f }}
-                </n-tag>
-              </div>
-            </div>
-            <n-switch :value="p.enabled" size="small" @update:value="(v: boolean) => handleToggle(p.id, v)" />
+          <div class="provider-section-header">
+            <n-text strong class="provider-section-title">{{ section.title }}</n-text>
+            <n-tag size="small" :bordered="false" round>{{ section.items.length }}</n-tag>
           </div>
-
-          <n-text depth="3" class="provider-card-url font-mono" :title="p.base_url">{{ p.base_url }}</n-text>
-
-          <div v-if="isCodexProvider(p)" class="codex-account-panel">
-            <div class="codex-panel-label">账号</div>
-            <template v-if="p.codex_account && p.codex_account.status !== 'missing'">
-              <div class="codex-account-main">
-                <n-tooltip
-                  v-if="p.codex_account.last_error"
-                  trigger="hover"
-                  placement="top"
-                  style="max-width: 360px"
+          <TransitionGroup
+            name="provider-reorder"
+            tag="div"
+            class="provider-grid"
+            :data-kind="section.key"
+          >
+            <div
+              v-for="p in section.items"
+              :key="p.id"
+              class="provider-card"
+              :class="{
+                'provider-card--disabled': !p.enabled,
+                'provider-card--codex': isCodexProvider(p),
+                'provider-card--dragging': drag.active && drag.id === p.id,
+                'provider-card--placeholder': drag.active && drag.id === p.id,
+              }"
+              :data-format="p.format"
+              :data-provider-id="p.id"
+            >
+              <div class="provider-card-bar" />
+              <div
+                class="provider-card-header"
+                @pointerdown="onCardPointerDown($event, p.id, section.key)"
+              >
+                <span
+                  class="provider-drag-handle"
+                  title="拖动排序"
+                  @pointerdown.stop="onCardPointerDown($event, p.id, section.key)"
                 >
-                  <template #trigger>
-                    <n-tag size="small" :bordered="false" :type="codexStatusType(p.codex_account.status)">
+                  <span class="provider-drag-grip" aria-hidden="true" />
+                </span>
+                <div class="provider-card-title">
+                  <span class="provider-card-name" :title="p.name">{{ p.name }}</span>
+                  <div class="provider-card-badges">
+                    <n-tag
+                      v-if="isCodexProvider(p)"
+                      size="small"
+                      type="success"
+                      round
+                    >
+                      Codex 官方
+                    </n-tag>
+                    <n-tag
+                      v-for="f in providerFormats(p)"
+                      :key="f"
+                      size="small"
+                      :type="formatColorMap[f] || 'default'"
+                      round
+                    >
+                      {{ f }}
+                    </n-tag>
+                  </div>
+                </div>
+                <n-switch :value="p.enabled" size="small" @update:value="(v: boolean) => handleToggle(p.id, v)" />
+              </div>
+
+              <n-text depth="3" class="provider-card-url font-mono" :title="p.base_url">{{ p.base_url }}</n-text>
+
+              <div v-if="isCodexProvider(p)" class="codex-account-panel">
+                <div class="codex-panel-label">账号</div>
+                <template v-if="p.codex_account && p.codex_account.status !== 'missing'">
+                  <div class="codex-account-main">
+                    <n-tooltip
+                      v-if="p.codex_account.last_error"
+                      trigger="hover"
+                      placement="top"
+                      style="max-width: 360px"
+                    >
+                      <template #trigger>
+                        <n-tag size="small" :bordered="false" :type="codexStatusType(p.codex_account.status)">
+                          {{ codexStatusText(p.codex_account) }}
+                        </n-tag>
+                      </template>
+                      {{ p.codex_account.last_error }}
+                    </n-tooltip>
+                    <n-tag
+                      v-else
+                      size="small"
+                      :bordered="false"
+                      :type="codexStatusType(p.codex_account.status)"
+                    >
                       {{ codexStatusText(p.codex_account) }}
                     </n-tag>
-                  </template>
-                  {{ p.codex_account.last_error }}
-                </n-tooltip>
-                <n-tag
-                  v-else
-                  size="small"
-                  :bordered="false"
-                  :type="codexStatusType(p.codex_account.status)"
-                >
-                  {{ codexStatusText(p.codex_account) }}
-                </n-tag>
-                <span class="codex-account-email">{{ p.codex_account.email || p.codex_account.chatgpt_account_id || '未知账号' }}</span>
-                <span v-if="p.codex_account.plan_type" class="codex-account-plan">{{ p.codex_account.plan_type }}</span>
+                    <span class="codex-account-email">{{ p.codex_account.email || p.codex_account.chatgpt_account_id || '未知账号' }}</span>
+                    <span v-if="p.codex_account.plan_type" class="codex-account-plan">{{ p.codex_account.plan_type }}</span>
+                  </div>
+                  <div v-if="p.codex_account.last_error" class="codex-account-error">
+                    {{ p.codex_account.last_error }}
+                  </div>
+                  <div v-if="p.codex_account.expires_at" class="codex-account-expiry">
+                    令牌到期 {{ formatExpiry(p.codex_account.expires_at) }}
+                  </div>
+                </template>
+                <template v-else>
+                  <div class="codex-account-main">
+                    <n-tag size="small" :bordered="false" type="warning">未登录</n-tag>
+                    <span class="codex-account-email">尚未绑定 Codex 账号，请先登录</span>
+                  </div>
+                </template>
               </div>
-              <div v-if="p.codex_account.last_error" class="codex-account-error">
-                {{ p.codex_account.last_error }}
-              </div>
-              <div v-if="p.codex_account.expires_at" class="codex-account-expiry">
-                令牌到期 {{ formatExpiry(p.codex_account.expires_at) }}
-              </div>
-            </template>
-            <template v-else>
-              <div class="codex-account-main">
-                <n-tag size="small" :bordered="false" type="warning">未登录</n-tag>
-                <span class="codex-account-email">尚未绑定 Codex 账号，请先登录</span>
-              </div>
-            </template>
-          </div>
 
-          <div v-if="isCodexProvider(p) && p.codex_account?.status === 'active'" class="codex-usage">
-            <div class="codex-panel-label">额度</div>
-            <div v-if="usageLoading[p.id] && !usageByProvider[p.id]" class="codex-usage-loading">额度加载中…</div>
-            <n-text v-else-if="usageErrorByProvider[p.id]" depth="3" style="font-size: 12px">
-              {{ usageErrorByProvider[p.id] }}
-            </n-text>
-            <template v-else-if="usageByProvider[p.id]">
-              <n-text v-if="!usageByProvider[p.id]!.allowed" type="error" style="font-size: 12px">
-                账号当前不可用（额度拦截）
-              </n-text>
-              <div
-                v-for="w in usageByProvider[p.id]!.windows"
-                :key="w.limit_window_seconds"
-                class="codex-usage-row"
-              >
-                <div class="codex-usage-meta">
-                  <span class="codex-usage-label">{{ w.label }}</span>
-                  <span class="codex-usage-pct">剩余 {{ formatPercent(w.remaining_percent) }}% · 已用 {{ formatPercent(w.used_percent) }}%</span>
-                </div>
-                <n-progress
-                  type="line"
-                  :percentage="Math.min(100, Math.max(0, Math.round(w.remaining_percent)))"
-                  :status="usageProgressStatus(usageByProvider[p.id]!, w)"
-                  :show-indicator="false"
-                  :height="8"
-                />
-                <n-text depth="3" class="codex-usage-reset" :title="w.reset_at ? formatExpiry(w.reset_at) : undefined">
-                  {{ formatResetText(w) }}
+              <div v-if="isCodexProvider(p) && p.codex_account?.status === 'active'" class="codex-usage">
+                <div class="codex-panel-label">额度</div>
+                <div v-if="usageLoading[p.id] && !usageByProvider[p.id]" class="codex-usage-loading">额度加载中…</div>
+                <n-text v-else-if="usageErrorByProvider[p.id]" depth="3" style="font-size: 12px">
+                  {{ usageErrorByProvider[p.id] }}
                 </n-text>
+                <template v-else-if="usageByProvider[p.id]">
+                  <n-text v-if="!usageByProvider[p.id]!.allowed" type="error" style="font-size: 12px">
+                    账号当前不可用（额度拦截）
+                  </n-text>
+                  <div
+                    v-for="w in usageByProvider[p.id]!.windows"
+                    :key="w.limit_window_seconds"
+                    class="codex-usage-row"
+                  >
+                    <div class="codex-usage-meta">
+                      <span class="codex-usage-label">{{ w.label }}</span>
+                      <span class="codex-usage-pct">剩余 {{ formatPercent(w.remaining_percent) }}% · 已用 {{ formatPercent(w.used_percent) }}%</span>
+                    </div>
+                    <n-progress
+                      type="line"
+                      :percentage="Math.min(100, Math.max(0, Math.round(w.remaining_percent)))"
+                      :status="usageProgressStatus(usageByProvider[p.id]!, w)"
+                      :show-indicator="false"
+                      :height="8"
+                    />
+                    <n-text depth="3" class="codex-usage-reset" :title="w.reset_at ? formatExpiry(w.reset_at) : undefined">
+                      {{ formatResetText(w) }}
+                    </n-text>
+                  </div>
+                </template>
               </div>
-            </template>
-          </div>
 
-          <div class="provider-card-models">
-            <div class="codex-panel-label">模型</div>
-            <div class="provider-card-models-list">
-              <template v-if="p.models.length">
-                <n-tag
-                  v-for="m in p.models"
-                  :key="m.model_name"
-                  size="small"
-                  round
-                  :bordered="false"
-                  type="default"
-                  class="provider-model-tag"
-                >
-                  {{ m.model_name }}
-                </n-tag>
-              </template>
-              <n-text v-else depth="3" style="font-size: 12px">暂无模型</n-text>
+              <div class="provider-card-models">
+                <div class="codex-panel-label">模型</div>
+                <div class="provider-card-models-list">
+                  <template v-if="p.models.length">
+                    <n-tag
+                      v-for="m in p.models"
+                      :key="m.model_name"
+                      size="small"
+                      round
+                      :bordered="false"
+                      type="default"
+                      class="provider-model-tag"
+                    >
+                      {{ m.model_name }}
+                    </n-tag>
+                  </template>
+                  <n-text v-else depth="3" style="font-size: 12px">暂无模型</n-text>
+                </div>
+              </div>
+
+              <div class="provider-card-actions">
+                <template v-if="isCodexProvider(p)">
+                  <n-button
+                    size="tiny"
+                    type="primary"
+                    :disabled="p.codex_account?.status !== 'active'"
+                    :loading="applyingLocal === p.id"
+                    @click="confirmApplyLocal(p)"
+                  >
+                    应用
+                  </n-button>
+                  <n-button
+                    quaternary
+                    size="tiny"
+                    type="success"
+                    @click="beginCodexLogin(p.id)"
+                  >
+                    {{ p.codex_account && p.codex_account.status !== 'missing' ? '重新登录' : '登录' }}
+                  </n-button>
+                  <n-button
+                    quaternary
+                    size="tiny"
+                    type="warning"
+                    :loading="refreshingToken === p.id"
+                    @click="handleRefreshCodexToken(p.id)"
+                  >
+                    刷新令牌
+                  </n-button>
+                  <n-button
+                    v-if="p.codex_account?.status === 'active'"
+                    quaternary
+                    size="tiny"
+                    :loading="usageLoading[p.id]"
+                    @click="fetchCodexUsage(p.id, true)"
+                  >
+                    刷新额度
+                  </n-button>
+                </template>
+                <n-button quaternary size="tiny" type="info" @click="openTestModal(p)">
+                  测试
+                </n-button>
+                <n-button quaternary size="tiny" type="primary" @click="openEditModal(p)">
+                  编辑
+                </n-button>
+                <n-popconfirm @positive-click="handleDelete(p)">
+                  <template #trigger>
+                    <n-button quaternary size="tiny" type="error">删除</n-button>
+                  </template>
+                  {{ deleteConfirmText(p) }}
+                </n-popconfirm>
+              </div>
+            </div>
+          </TransitionGroup>
+        </div>
+      </div>
+
+      <div
+        v-if="drag.active && dragGhost"
+        class="provider-drag-ghost"
+        :style="dragGhostStyle"
+      >
+        <div class="provider-card provider-card--ghost" :data-format="dragGhost.format">
+          <div class="provider-card-bar" />
+          <div class="provider-card-header">
+            <span class="provider-drag-handle">
+              <span class="provider-drag-grip" aria-hidden="true" />
+            </span>
+            <div class="provider-card-title">
+              <span class="provider-card-name">{{ dragGhost.name }}</span>
             </div>
           </div>
-
-          <div class="provider-card-actions">
-            <template v-if="isCodexProvider(p)">
-              <n-button
-                size="tiny"
-                type="primary"
-                :disabled="p.codex_account?.status !== 'active'"
-                :loading="applyingLocal === p.id"
-                @click="confirmApplyLocal(p)"
-              >
-                应用
-              </n-button>
-              <n-button
-                quaternary
-                size="tiny"
-                type="success"
-                @click="beginCodexLogin(p.id)"
-              >
-                {{ p.codex_account && p.codex_account.status !== 'missing' ? '重新登录' : '登录' }}
-              </n-button>
-              <n-button
-                quaternary
-                size="tiny"
-                type="warning"
-                :loading="refreshingToken === p.id"
-                @click="handleRefreshCodexToken(p.id)"
-              >
-                刷新令牌
-              </n-button>
-              <n-button
-                v-if="p.codex_account?.status === 'active'"
-                quaternary
-                size="tiny"
-                :loading="usageLoading[p.id]"
-                @click="fetchCodexUsage(p.id, true)"
-              >
-                刷新额度
-              </n-button>
-            </template>
-            <n-button quaternary size="tiny" type="info" @click="openTestModal(p)">
-              测试
-            </n-button>
-            <n-button quaternary size="tiny" type="primary" @click="openEditModal(p)">
-              编辑
-            </n-button>
-            <n-popconfirm @positive-click="handleDelete(p)">
-              <template #trigger>
-                <n-button quaternary size="tiny" type="error">删除</n-button>
-              </template>
-              {{ deleteConfirmText(p) }}
-            </n-popconfirm>
-          </div>
+          <n-text depth="3" class="provider-card-url font-mono">{{ dragGhost.base_url }}</n-text>
         </div>
       </div>
 
@@ -693,7 +744,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../api'
 import type { Provider, ModelCapabilities, CodexAccountSummary, CodexUsageSnapshot, CodexUsageWindow } from '../types'
@@ -709,6 +760,205 @@ interface TestResult {
 const message = useMessage()
 const loading = ref(false)
 const providers = ref<Provider[]>([])
+const gridRef = ref<HTMLElement | null>(null)
+
+type ProviderGroupKey = 'codex' | 'standard'
+
+const codexProviders = computed(() =>
+  providers.value.filter((p) => p.provider_kind === 'codex_oauth'),
+)
+const standardProviders = computed(() =>
+  providers.value.filter((p) => p.provider_kind !== 'codex_oauth'),
+)
+const providerSections = computed(() => [
+  { key: 'codex' as const, title: 'Codex 官方（ChatGPT 登录）', items: codexProviders.value },
+  { key: 'standard' as const, title: '标准（API Key）', items: standardProviders.value },
+])
+
+const DRAG_THRESHOLD = 5
+
+const drag = reactive({
+  active: false,
+  pending: false,
+  id: '',
+  kind: '' as ProviderGroupKey | '',
+  fromIndex: -1,
+  startX: 0,
+  startY: 0,
+  offsetX: 0,
+  offsetY: 0,
+  pointerX: 0,
+  pointerY: 0,
+  width: 0,
+  height: 0,
+  pointerId: -1,
+})
+const orderBeforeDrag = ref<Provider[] | null>(null)
+const reordering = ref(false)
+
+const dragGhost = computed(() => {
+  if (!drag.active || !drag.id) return null
+  return providers.value.find((p) => p.id === drag.id) ?? null
+})
+
+const dragGhostStyle = computed(() => ({
+  width: `${drag.width}px`,
+  transform: `translate(${drag.pointerX - drag.offsetX}px, ${drag.pointerY - drag.offsetY}px)`,
+}))
+
+function groupItems(kind: ProviderGroupKey): Provider[] {
+  return kind === 'codex' ? codexProviders.value : standardProviders.value
+}
+
+function applyGroupOrder(kind: ProviderGroupKey, ordered: Provider[]) {
+  if (kind === 'codex') {
+    providers.value = [...ordered, ...standardProviders.value]
+  } else {
+    providers.value = [...codexProviders.value, ...ordered]
+  }
+}
+
+function getGridEl(): HTMLElement | null {
+  if (!gridRef.value || !drag.kind) return null
+  return gridRef.value.querySelector(`.provider-grid[data-kind="${drag.kind}"]`)
+}
+
+function isInteractiveDragTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  if (target.closest('.provider-drag-handle')) return false
+  return Boolean(
+    target.closest(
+      'button, a, input, textarea, select, .n-switch, .n-button, .n-popconfirm',
+    ),
+  )
+}
+
+function onCardPointerDown(e: PointerEvent, id: string, kind: ProviderGroupKey) {
+  if (e.button !== 0 || reordering.value) return
+  if (isInteractiveDragTarget(e.target)) return
+
+  const index = groupItems(kind).findIndex((p) => p.id === id)
+  if (index < 0) return
+
+  const card = (e.currentTarget as HTMLElement).closest('.provider-card') as HTMLElement | null
+  if (!card) return
+  const rect = card.getBoundingClientRect()
+
+  drag.pending = true
+  drag.active = false
+  drag.id = id
+  drag.kind = kind
+  drag.fromIndex = index
+  drag.startX = e.clientX
+  drag.startY = e.clientY
+  drag.pointerX = e.clientX
+  drag.pointerY = e.clientY
+  drag.offsetX = e.clientX - rect.left
+  drag.offsetY = e.clientY - rect.top
+  drag.width = rect.width
+  drag.height = rect.height
+  drag.pointerId = e.pointerId
+
+  window.addEventListener('pointermove', onDragPointerMove)
+  window.addEventListener('pointerup', onDragPointerUp)
+  window.addEventListener('pointercancel', onDragPointerUp)
+}
+
+function onDragPointerMove(e: PointerEvent) {
+  if (!drag.pending && !drag.active) return
+  if (drag.pointerId >= 0 && e.pointerId !== drag.pointerId) return
+  if (!drag.kind) return
+
+  drag.pointerX = e.clientX
+  drag.pointerY = e.clientY
+
+  if (!drag.active) {
+    const dx = e.clientX - drag.startX
+    const dy = e.clientY - drag.startY
+    if (dx * dx + dy * dy < DRAG_THRESHOLD * DRAG_THRESHOLD) return
+    drag.active = true
+    orderBeforeDrag.value = providers.value.slice()
+    document.body.classList.add('provider-dragging')
+  }
+
+  e.preventDefault()
+  const targetIndex = findDropIndex(e.clientX, e.clientY)
+  if (targetIndex < 0) return
+  const group = groupItems(drag.kind).slice()
+  const fromIndex = group.findIndex((p) => p.id === drag.id)
+  if (fromIndex < 0 || fromIndex === targetIndex) return
+
+  const [item] = group.splice(fromIndex, 1)
+  group.splice(targetIndex, 0, item)
+  applyGroupOrder(drag.kind, group)
+}
+
+function findDropIndex(clientX: number, clientY: number): number {
+  const grid = getGridEl()
+  if (!grid) return -1
+  const cards = Array.from(grid.querySelectorAll('.provider-card')) as HTMLElement[]
+  if (!cards.length) return -1
+
+  let bestIndex = -1
+  let bestDist = Number.POSITIVE_INFINITY
+  for (let i = 0; i < cards.length; i++) {
+    const rect = cards[i].getBoundingClientRect()
+    const cx = rect.left + rect.width / 2
+    const cy = rect.top + rect.height / 2
+    const dist = (clientX - cx) ** 2 + (clientY - cy) ** 2
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIndex = i
+    }
+  }
+  return bestIndex
+}
+
+async function onDragPointerUp(e: PointerEvent) {
+  if (drag.pointerId >= 0 && e.pointerId !== drag.pointerId) return
+  cleanupDragListeners()
+
+  const wasActive = drag.active
+  const snapshot = orderBeforeDrag.value
+  // Persist as Codex group then Standard group so DB order matches UI sections.
+  const merged = [...codexProviders.value, ...standardProviders.value]
+  providers.value = merged
+  const ids = merged.map((p) => p.id)
+  const changed =
+    wasActive &&
+    snapshot !== null &&
+    (snapshot.length !== ids.length || snapshot.some((p, i) => p.id !== ids[i]))
+
+  drag.pending = false
+  drag.active = false
+  drag.id = ''
+  drag.kind = ''
+  drag.pointerId = -1
+  orderBeforeDrag.value = null
+  document.body.classList.remove('provider-dragging')
+
+  if (!changed || !snapshot) return
+
+  reordering.value = true
+  try {
+    await api('/api/providers/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    })
+  } catch (err) {
+    providers.value = snapshot
+    message.error(`排序保存失败: ${err}`)
+  } finally {
+    reordering.value = false
+  }
+}
+
+function cleanupDragListeners() {
+  window.removeEventListener('pointermove', onDragPointerMove)
+  window.removeEventListener('pointerup', onDragPointerUp)
+  window.removeEventListener('pointercancel', onDragPointerUp)
+}
+
 const showModal = ref(false)
 const isEditing = ref(false)
 const editingId = ref('')
@@ -1709,7 +1959,20 @@ async function fetchProviders() {
 }
 
 onMounted(fetchProviders)
+
+onBeforeUnmount(() => {
+  cleanupDragListeners()
+  document.body.classList.remove('provider-dragging')
+})
 </script>
+
+<style>
+body.provider-dragging,
+body.provider-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+</style>
 
 <style scoped>
 .provider-header {
@@ -1718,10 +1981,37 @@ onMounted(fetchProviders)
   align-items: center;
 }
 
+.provider-grid-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.provider-section {
+  min-width: 0;
+}
+
+.provider-section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.provider-section-title {
+  font-size: 14px;
+  color: var(--text-1);
+}
+
 .provider-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: 16px;
+}
+
+.provider-reorder-move {
+  transition: transform 0.2s ease;
 }
 
 .provider-card {
@@ -1733,7 +2023,7 @@ onMounted(fetchProviders)
   display: flex;
   flex-direction: column;
   gap: 12px;
-  transition: box-shadow 0.2s, transform 0.15s;
+  transition: box-shadow 0.2s, transform 0.15s, opacity 0.15s, border-color 0.15s;
   overflow: hidden;
   min-width: 0;
 }
@@ -1750,6 +2040,64 @@ onMounted(fetchProviders)
 
 .provider-card--disabled {
   opacity: 0.5;
+}
+
+.provider-card--placeholder {
+  opacity: 0.35;
+  border-style: dashed;
+  box-shadow: none;
+  transform: none;
+}
+
+.provider-card--placeholder:hover {
+  box-shadow: none;
+  transform: none;
+}
+
+.provider-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 28px;
+  margin-top: 2px;
+  margin-right: 2px;
+  border-radius: 4px;
+  cursor: grab;
+  color: var(--text-3);
+  user-select: none;
+  touch-action: none;
+}
+
+.provider-drag-handle:hover {
+  background: var(--bg-sunken);
+  color: var(--text-2);
+}
+
+.provider-drag-grip {
+  width: 10px;
+  height: 16px;
+  background-image: radial-gradient(circle, currentColor 1.1px, transparent 1.2px);
+  background-size: 5px 5px;
+  background-position: 0 0;
+  opacity: 0.85;
+}
+
+.provider-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 4000;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.provider-card--ghost {
+  box-shadow: var(--shadow-md);
+  opacity: 0.92;
+  transform: none;
+  cursor: grabbing;
 }
 
 .provider-card-bar {
@@ -1779,6 +2127,9 @@ onMounted(fetchProviders)
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
 }
 
 .provider-card-title {

@@ -15,6 +15,9 @@ pub struct Provider {
     /// channel; bearer token comes from `codex_accounts`, migration 031).
     #[serde(default)]
     pub provider_kind: String,
+    /// UI card order (migration 034). Lower values appear first.
+    #[serde(default)]
+    pub sort_order: i64,
     pub models: Vec<ProviderModel>,
     pub api_keys: Vec<ApiKeyInfo>,
     /// Upstream protocols this provider speaks. The primary row mirrors

@@ -568,6 +568,31 @@ pub async fn init_db(db_path: &str) -> Result<(), sqlx::Error> {
         info!("Applied migration 033: codex_accounts last_error");
     }
 
+    // Migration 034: provider card drag-and-drop sort order.
+    let has_sort_order: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('providers') WHERE name = 'sort_order'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if !has_sort_order {
+        let migration34 = include_str!("../../migrations/034_provider_sort_order.sql");
+        sqlx::query(migration34).execute(pool).await?;
+        // Preserve the previous name-ASC listing order for existing rows.
+        let ids: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM providers ORDER BY name ASC")
+                .fetch_all(pool)
+                .await?;
+        for (i, (id,)) in ids.into_iter().enumerate() {
+            sqlx::query("UPDATE providers SET sort_order = ? WHERE id = ?")
+                .bind(i as i64)
+                .bind(&id)
+                .execute(pool)
+                .await?;
+        }
+        info!("Applied migration 034: providers sort_order");
+    }
+
     info!("Database schema initialized");
     Ok(())
 }

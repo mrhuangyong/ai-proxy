@@ -59,13 +59,15 @@ struct DbProvider {
     // before this migration ran) must never SELECT this column explicitly —
     // all reads go through PROVIDER_COLS which is only used after init_db().
     provider_kind: String,
+    // Migration 034: UI card drag-and-drop order.
+    sort_order: i64,
 }
 
 impl DbProvider {
     /// Shared SELECT clause so every provider read stays in sync with the
-    /// struct fields (migration 031 added `provider_kind`).
+    /// struct fields (migration 031 added `provider_kind`, 034 added `sort_order`).
     const COLS: &'static str =
-        "id, name, base_url, format, endpoint_path, enabled, upstream_user_agent, provider_kind";
+        "id, name, base_url, format, endpoint_path, enabled, upstream_user_agent, provider_kind, sort_order";
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -156,7 +158,7 @@ impl ProviderManager {
     pub async fn list() -> Result<Vec<Provider>, crate::error::ProxyError> {
         let pool = get_pool().await;
         let db_providers: Vec<DbProvider> = sqlx::query_as(&format!(
-            "SELECT {} FROM providers ORDER BY name",
+            "SELECT {} FROM providers ORDER BY sort_order ASC, name ASC",
             DbProvider::COLS
         ))
         .fetch_all(pool)
@@ -177,6 +179,7 @@ impl ProviderManager {
                 enabled: p.enabled != 0,
                 upstream_user_agent: p.upstream_user_agent,
                 provider_kind: p.provider_kind,
+                sort_order: p.sort_order,
                 models,
                 api_keys,
                 protocols,
@@ -210,6 +213,7 @@ impl ProviderManager {
             enabled: p.enabled != 0,
             upstream_user_agent: p.upstream_user_agent,
             provider_kind: p.provider_kind,
+            sort_order: p.sort_order,
             models,
             api_keys,
             protocols,
@@ -303,6 +307,7 @@ impl ProviderManager {
                          FROM provider_models pm
                          JOIN providers p ON p.id = pm.provider_id
                          WHERE pm.model_name = ? COLLATE NOCASE AND pm.enabled = 1 AND p.enabled = 1
+                         ORDER BY p.sort_order ASC, p.name ASC
                          LIMIT 1",
                         DbProviderModel::CAP_COLS
                     ),

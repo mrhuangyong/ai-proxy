@@ -312,8 +312,15 @@ async fn create_provider(
         )
     };
 
+    let next_sort: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| err_json(e.to_string()))?;
+
     sqlx::query(
-        "INSERT INTO providers (id, name, base_url, format, endpoint_path, upstream_user_agent, provider_kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO providers (id, name, base_url, format, endpoint_path, upstream_user_agent, provider_kind, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&body.name)
@@ -322,6 +329,7 @@ async fn create_provider(
     .bind(&endpoint_path)
     .bind(body.upstream_user_agent.as_deref().unwrap_or(""))
     .bind(normalize_provider_kind(body.provider_kind.as_deref()))
+    .bind(next_sort)
     .execute(pool)
     .await
     .map_err(|e| err_json(e.to_string()))?;
@@ -725,6 +733,38 @@ fn cap_overrides_for(caps: Option<&CapabilitiesInput>) -> CapOverrides {
             extra_passthrough: b(c.extra_passthrough),
         },
     }
+}
+
+#[derive(Deserialize)]
+struct ReorderProvidersBody {
+    ids: Vec<String>,
+}
+
+async fn reorder_providers(
+    axum::Json(body): axum::Json<ReorderProvidersBody>,
+) -> Result<Json<ApiResponse<()>>, Json<ApiError>> {
+    if body.ids.is_empty() {
+        return Err(err_json("ids 不能为空"));
+    }
+
+    let pool = get_pool().await;
+    let mut tx = pool.begin().await.map_err(|e| err_json(e.to_string()))?;
+
+    for (i, id) in body.ids.iter().enumerate() {
+        let result = sqlx::query("UPDATE providers SET sort_order = ? WHERE id = ?")
+            .bind(i as i64)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| err_json(e.to_string()))?;
+        if result.rows_affected() == 0 {
+            return Err(err_json(format!("供应商不存在: {}", id)));
+        }
+    }
+
+    tx.commit().await.map_err(|e| err_json(e.to_string()))?;
+    mark_sync_dirty(pool).await;
+    Ok(ok(()))
 }
 
 async fn delete_provider(Path(id): Path<String>) -> Result<Json<ApiResponse<()>>, Json<ApiError>> {
@@ -2758,6 +2798,11 @@ pub fn api_routes() -> axum::Router {
             axum::routing::get(list_providers).post(create_provider),
         )
         .route(
+            "/providers/reorder",
+            routing::put(reorder_providers),
+        )
+        .route("/providers/probe-models", axum::routing::post(probe_models))
+        .route(
             "/providers/:id",
             routing::put(update_provider).delete(delete_provider),
         )
@@ -2768,7 +2813,6 @@ pub fn api_routes() -> axum::Router {
         .route("/usage", axum::routing::get(get_usage).delete(clear_usage))
         .route("/usage/trend", axum::routing::get(get_usage_trend))
         .route("/models/test", axum::routing::post(test_model))
-        .route("/providers/probe-models", axum::routing::post(probe_models))
         .route("/rules", axum::routing::get(list_rules).post(create_rule))
         .route("/rules/:id", routing::put(update_rule).delete(delete_rule))
         .route(

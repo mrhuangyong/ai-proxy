@@ -70,6 +70,8 @@ export interface Provider {
   enabled: boolean
   /** standard (default) | codex_oauth (migration 031) */
   provider_kind?: ProviderKind
+  /** UI card order (migration 034). Lower values appear first. */
+  sort_order?: number
   /** Present only on codex_oauth providers. */
   codex_account?: CodexAccountSummary | null
   models: ProviderModel[]
