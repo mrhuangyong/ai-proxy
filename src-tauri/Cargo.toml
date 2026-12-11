@@ -1,6 +1,6 @@
 [package]
 name = "ai-proxy"
-version = "0.6.91"
+version = "0.6.92"
 description = "AI LLM Network Proxy"
 authors = ["mrhua"]
 edition = "2021"
