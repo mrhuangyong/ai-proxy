@@ -312,12 +312,11 @@ async fn create_provider(
         )
     };
 
-    let next_sort: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| err_json(e.to_string()))?;
+    let next_sort: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| err_json(e.to_string()))?;
 
     sqlx::query(
         "INSERT INTO providers (id, name, base_url, format, endpoint_path, upstream_user_agent, provider_kind, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2797,10 +2796,7 @@ pub fn api_routes() -> axum::Router {
             "/providers",
             axum::routing::get(list_providers).post(create_provider),
         )
-        .route(
-            "/providers/reorder",
-            routing::put(reorder_providers),
-        )
+        .route("/providers/reorder", routing::put(reorder_providers))
         .route("/providers/probe-models", axum::routing::post(probe_models))
         .route(
             "/providers/:id",

@@ -70,12 +70,11 @@ async fn sort_order_list_reorder_and_append() {
     assert_eq!(names, vec!["zeta", "alpha", "mu"]);
 
     // --- append at end via MAX+1 ---
-    let next_sort: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let next_sort: i64 =
+        sqlx::query_scalar("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(next_sort, 3);
 
     sqlx::query(

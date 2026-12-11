@@ -579,10 +579,9 @@ pub async fn init_db(db_path: &str) -> Result<(), sqlx::Error> {
         let migration34 = include_str!("../../migrations/034_provider_sort_order.sql");
         sqlx::query(migration34).execute(pool).await?;
         // Preserve the previous name-ASC listing order for existing rows.
-        let ids: Vec<(String,)> =
-            sqlx::query_as("SELECT id FROM providers ORDER BY name ASC")
-                .fetch_all(pool)
-                .await?;
+        let ids: Vec<(String,)> = sqlx::query_as("SELECT id FROM providers ORDER BY name ASC")
+            .fetch_all(pool)
+            .await?;
         for (i, (id,)) in ids.into_iter().enumerate() {
             sqlx::query("UPDATE providers SET sort_order = ? WHERE id = ?")
                 .bind(i as i64)
