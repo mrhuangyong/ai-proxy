@@ -42,7 +42,7 @@ fn account_needs_refresh(row: &CodexAccountRow) -> bool {
         // Expired accounts are retried at a throttled pace: a failed refresh
         // used to leave the channel stuck forever (dead token, no retry).
         // Recovery goes through the same locked path as manual refresh,
-        // including the ~/.codex/auth.json re-seed.
+        // including same-account ~/.codex/auth.json re-seed on Permanent fail.
         "expired" => row
             .updated_at
             .as_deref()

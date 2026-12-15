@@ -73,9 +73,10 @@ pub const DEFAULT_MODELS: &[&str] = &[
     "gpt-5.6-luna",
 ];
 
-/// Refresh this many seconds before the stored expiry (official clients
-/// proactively refresh 5 minutes ahead).
-pub const REFRESH_MARGIN_SECS: i64 = 5 * 60;
+/// Refresh this many seconds before the stored expiry. Longer than the
+/// official client's ~5 minute window so consecutive network failures still
+/// leave many scheduler ticks before the access token clocks out.
+pub const REFRESH_MARGIN_SECS: i64 = 30 * 60;
 
 use crate::error::ProxyError;
 use crate::provider::manager::ResolvedRoute;

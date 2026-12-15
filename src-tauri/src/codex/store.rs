@@ -398,16 +398,61 @@ fn account_is_fresh(row: &CodexAccountRow) -> bool {
 
 /// Outcome of a unified locked refresh attempt.
 enum RefreshOutcome {
-    /// A new token set was fetched using the stored refresh token.
+    /// A new token set was fetched (directly or via local-auth recovery).
     Tokens(oauth::TokenSet),
     /// Another caller refreshed while we waited on the lock (or the stored
-    /// access token is still valid despite a transient refresh failure) —
+    /// access token is still usable despite a transient refresh failure) —
     /// re-read the row instead of erroring.
     UseStored,
 }
 
+/// Best-effort recovery for a rejected refresh token: when the local official
+/// CLI (`~/.codex/auth.json`) holds a *different* refresh token for the SAME
+/// ChatGPT account, its credentials can re-seed ours (CLI refreshed first).
+#[derive(Debug)]
+enum LocalRecovery {
+    /// auth.json holds a different refresh token for the same account.
+    Tokens(oauth::TokenSet),
+    /// auth.json carries the SAME refresh token — it died with ours.
+    SameDeadToken,
+    /// auth.json belongs to a different ChatGPT account — never hijack.
+    AccountMismatch,
+    /// auth.json missing / unreadable / not ChatGPT-token shaped.
+    Unavailable,
+}
+
+fn try_recover_from_local_auth(row: &CodexAccountRow) -> LocalRecovery {
+    let (tokens, local_account_id) = match crate::codex::login::read_local_auth_tokens() {
+        Ok(pair) => pair,
+        Err(_) => return LocalRecovery::Unavailable,
+    };
+    // Guard: never hijack the channel to a different ChatGPT account. A row
+    // without a stored account id (legacy import) can't be contradicted.
+    if let (Some(stored), Some(local)) = (&row.chatgpt_account_id, &local_account_id) {
+        if stored != local {
+            tracing::info!(
+                "[codex] provider {} local auth.json belongs to a different account; not recovering",
+                row.provider_id
+            );
+            return LocalRecovery::AccountMismatch;
+        }
+    }
+    let Ok(stored_refresh) = decrypt_blob(
+        &row.encrypted_refresh_token,
+        &row.refresh_nonce,
+        "refresh token",
+    ) else {
+        return LocalRecovery::Unavailable;
+    };
+    if tokens.refresh_token == stored_refresh {
+        return LocalRecovery::SameDeadToken;
+    }
+    LocalRecovery::Tokens(tokens)
+}
+
 /// The single refresh path: takes the per-provider lock, re-checks freshness,
-/// and refreshes strictly with the credentials stored in the app database.
+/// refreshes with DB credentials, and on Permanent rejection attempts one
+/// same-account recovery round from the local CLI's auth.json.
 /// `get_valid_access_token` and `force_refresh` both funnel through here so a
 /// scheduler tick, a manual click and a live request can never double-use the
 /// same refresh token (OpenAI rotates it on every use).
@@ -435,43 +480,75 @@ async fn perform_refresh_locked(provider_id: &str) -> Result<RefreshOutcome, Pro
             Ok(RefreshOutcome::Tokens(tokens))
         }
         Err(RefreshError::Permanent(reason)) => {
+            // Stored RT is dead (CLI rotation, race, or revoke). Re-seed from
+            // ~/.codex/auth.json only when it is the same ChatGPT account.
+            let recovery = try_recover_from_local_auth(&row);
+            let local_tokens = match recovery {
+                LocalRecovery::Tokens(tokens) => Some(tokens),
+                LocalRecovery::SameDeadToken
+                | LocalRecovery::AccountMismatch
+                | LocalRecovery::Unavailable => None,
+            };
+            let Some(local_tokens) = local_tokens else {
+                let hint = format!("刷新失败: {}，请对本渠道使用「重新登录」", reason);
+                tracing::warn!("[codex] provider {}: {}", provider_id, hint);
+                set_status(&row.id, "expired").await?;
+                set_last_error(&row.id, Some(&hint)).await?;
+                return Err(ProxyError::Provider(format!(
+                    "Codex 登录已失效（{}），请重新登录",
+                    reason
+                )));
+            };
+            match oauth::refresh_tokens(&local_tokens.refresh_token).await {
+                Ok(tokens) => {
+                    tracing::info!(
+                        "[codex] provider {} recovered credentials from local auth.json",
+                        provider_id
+                    );
+                    upsert_tokens(
+                        provider_id,
+                        &tokens,
+                        row.chatgpt_account_id.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await?;
+                    Ok(RefreshOutcome::Tokens(tokens))
+                }
+                Err(second_error) => {
+                    let combined = format!(
+                        "刷新失败: {}，请对本渠道使用「重新登录」",
+                        reason
+                    );
+                    tracing::warn!(
+                        "[codex] provider {}: recovery also failed: {}",
+                        provider_id,
+                        second_error
+                    );
+                    set_status(&row.id, "expired").await?;
+                    set_last_error(&row.id, Some(&combined)).await?;
+                    Err(ProxyError::Provider(format!(
+                        "Codex 登录已失效（{}），请重新登录",
+                        reason
+                    )))
+                }
+            }
+        }
+        Err(RefreshError::Transient(reason)) => {
+            // Grace: keep serving the stored access token even past its clock
+            // expiry so brief network flaps don't hard-fail requests. The
+            // scheduler will keep retrying the real refresh every minute.
+            let _ = set_last_error(
+                &row.id,
+                Some(&format!("刷新失败（临时错误）: {}", reason)),
+            )
+            .await;
             tracing::warn!(
-                "[codex] provider {} refresh permanently failed: {}",
+                "[codex] provider {} refresh failed transiently ({}), using current token",
                 provider_id,
                 reason
             );
-            set_status(&row.id, "expired").await?;
-            set_last_error(
-                &row.id,
-                Some(&format!("刷新失败: {}，请对本渠道使用「重新登录」", reason)),
-            )
-            .await?;
-            Err(ProxyError::Provider(format!(
-                "Codex 登录已失效（{}），请重新登录",
-                reason
-            )))
-        }
-        Err(RefreshError::Transient(reason)) => {
-            // Keep the previous token usable when the failure is transient and
-            // the token itself has not technically expired yet.
-            let still_valid = row
-                .expires_at
-                .map(|exp| chrono::Utc::now().timestamp() < exp)
-                .unwrap_or(false);
-            if still_valid {
-                tracing::warn!(
-                    "[codex] provider {} refresh failed transiently ({}), using current token",
-                    provider_id,
-                    reason
-                );
-                Ok(RefreshOutcome::UseStored)
-            } else {
-                set_last_error(&row.id, Some(&format!("刷新失败（临时错误）: {}", reason))).await?;
-                Err(ProxyError::Network(format!(
-                    "Codex 令牌刷新失败: {}",
-                    reason
-                )))
-            }
+            Ok(RefreshOutcome::UseStored)
         }
     }
 }
@@ -581,9 +658,9 @@ pub async fn tokens_for_auth_json(provider_id: &str) -> Result<OfficialAuthToken
 }
 
 /// Force a refresh right now (manual "刷新令牌" button / scheduler tick).
-/// Goes through the same per-provider lock and local-auth recovery as the
-/// request path, so it can never race another refresh into a rotated token.
-/// Returns the summary.
+/// Goes through the same per-provider lock (and same-account auth.json
+/// recovery on Permanent failure) as the request path, so it can never race
+/// another refresh into a rotated token. Returns the summary.
 pub async fn force_refresh(provider_id: &str) -> Result<CodexAccountSummary, ProxyError> {
     // Existence check first so an unbound provider reports a precise error.
     get_by_provider(provider_id)

@@ -110,7 +110,11 @@
                     {{ p.codex_account.last_error }}
                   </div>
                   <div v-if="p.codex_account.expires_at" class="codex-account-expiry">
-                    令牌到期 {{ formatExpiry(p.codex_account.expires_at) }}
+                    Access 预计 {{ formatExpiry(p.codex_account.expires_at) }}
+                    <n-text depth="3" style="font-size: 11px">（过点仍可自动续期，除非登录失效）</n-text>
+                  </div>
+                  <div v-if="p.codex_account.last_refresh_at" class="codex-account-expiry">
+                    上次刷新 {{ formatExpiry(p.codex_account.last_refresh_at) }}
                   </div>
                 </template>
                 <template v-else>
@@ -615,6 +619,9 @@
         </n-text>
         <n-text depth="3" style="font-size: 13px">
           替换前会备份原凭证；若本机 Codex 正使用代理/非官方模型，将一并切换为该供应商的官方模型。替换后请重启 Codex CLI / Desktop 生效。
+        </n-text>
+        <n-text depth="3" style="font-size: 13px">
+          写入后若本机 Codex CLI 自行刷新令牌，可能使代理内登录失效；代理会尝试从本机同账号凭证自动续期，失败需重新登录。
         </n-text>
         <n-text v-if="applyTargetAccount" depth="3" style="font-size: 13px">
           账号：{{ applyTargetAccount }}
@@ -1122,7 +1129,7 @@ function codexStatusType(status: string): 'success' | 'error' | 'warning' {
 
 function codexStatusText(account: CodexAccountSummary): string {
   if (account.status === 'active') return '正常'
-  if (account.status === 'expired') return '已过期'
+  if (account.status === 'expired') return '登录失效'
   return '未登录'
 }
 
