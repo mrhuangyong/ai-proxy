@@ -618,7 +618,7 @@
           。
         </n-text>
         <n-text depth="3" style="font-size: 13px">
-          替换前会备份原凭证；若本机 Codex 正使用代理/非官方模型，将一并切换为该供应商的官方模型。替换后请重启 Codex CLI / Desktop 生效。
+          替换前会备份原凭证；仅写入 auth.json，不会修改本机 config.toml 中的模型或供应商配置。替换后请重启 Codex CLI / Desktop 生效。
         </n-text>
         <n-text depth="3" style="font-size: 13px">
           写入后若本机 Codex CLI 自行刷新令牌，可能使代理内登录失效；代理会尝试从本机同账号凭证自动续期，失败需重新登录。
@@ -1234,13 +1234,7 @@ async function handleApplyLocal() {
     })
     const parts: string[] = []
     parts.push(result.auth_backed_up ? '已备份并替换本机 auth.json' : '已写入本机 auth.json')
-    if (result.config_switched_to_official) {
-      parts.push(
-        result.model
-          ? `已将 Codex 配置切换为官方模型 ${result.model}`
-          : '已将 Codex 配置切换为官方供应商',
-      )
-    }
+    parts.push('未改动 config.toml 模型配置')
     parts.push('请重启 Codex CLI / Desktop 后生效')
     message.success(parts.join('；'))
     showApplyModal.value = false
