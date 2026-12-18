@@ -2746,7 +2746,7 @@ async fn codex_account_delete(
 }
 
 /// Apply a Codex OAuth account's tokens onto the local `~/.codex` install
-/// (backup + overwrite auth.json; switch config.toml off ai-proxy when needed).
+/// (backup + overwrite auth.json only; does not change config.toml model).
 #[cfg(feature = "desktop")]
 async fn codex_account_apply_local(
     Path(provider_id): Path<String>,
@@ -2771,20 +2771,9 @@ async fn codex_account_apply_local(
         .await
         .map_err(|e| err_json(e.to_string()))?;
 
-    let official_models: Vec<String> = sqlx::query_scalar(
-        "SELECT model_name FROM provider_models \
-         WHERE provider_id = ? AND enabled = 1 \
-         ORDER BY model_name COLLATE NOCASE",
-    )
-    .bind(&provider_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|e| err_json(e.to_string()))?;
-
-    let result =
-        crate::apps::config::apply_official_credentials_to_local(&tokens, &official_models)
-            .await
-            .map_err(err_json)?;
+    let result = crate::apps::config::apply_official_credentials_to_local(&tokens)
+        .await
+        .map_err(err_json)?;
     Ok(ok(result))
 }
 
