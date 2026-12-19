@@ -516,10 +516,7 @@ async fn perform_refresh_locked(provider_id: &str) -> Result<RefreshOutcome, Pro
                     Ok(RefreshOutcome::Tokens(tokens))
                 }
                 Err(second_error) => {
-                    let combined = format!(
-                        "刷新失败: {}，请对本渠道使用「重新登录」",
-                        reason
-                    );
+                    let combined = format!("刷新失败: {}，请对本渠道使用「重新登录」", reason);
                     tracing::warn!(
                         "[codex] provider {}: recovery also failed: {}",
                         provider_id,
@@ -538,11 +535,8 @@ async fn perform_refresh_locked(provider_id: &str) -> Result<RefreshOutcome, Pro
             // Grace: keep serving the stored access token even past its clock
             // expiry so brief network flaps don't hard-fail requests. The
             // scheduler will keep retrying the real refresh every minute.
-            let _ = set_last_error(
-                &row.id,
-                Some(&format!("刷新失败（临时错误）: {}", reason)),
-            )
-            .await;
+            let _ =
+                set_last_error(&row.id, Some(&format!("刷新失败（临时错误）: {}", reason))).await;
             tracing::warn!(
                 "[codex] provider {} refresh failed transiently ({}), using current token",
                 provider_id,
