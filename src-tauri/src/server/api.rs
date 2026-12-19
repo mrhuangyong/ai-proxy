@@ -1612,7 +1612,7 @@ async fn probe_models(
 ) -> Result<Json<ApiResponse<ProbeModelsResult>>, Json<ApiError>> {
     if normalize_provider_kind(body.provider_kind.as_deref()) == crate::codex::PROVIDER_KIND_CODEX {
         return Ok(probe_fail(
-            "Codex 官方渠道不支持探测模型，请手动维护模型列表",
+            "Codex 官方渠道请使用「刷新官方模型」，不支持通用探测",
             None,
         ));
     }
@@ -2690,6 +2690,31 @@ async fn codex_account_refresh(
     Ok(ok(summary))
 }
 
+/// Fetch the official Codex catalog and replace this channel's model list.
+async fn codex_account_sync_models(
+    Path(provider_id): Path<String>,
+) -> Result<Json<ApiResponse<crate::codex::models::SyncModelsResult>>, Json<ApiError>> {
+    let pool = get_pool().await;
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(provider_kind, 'standard') FROM providers WHERE id = ?",
+    )
+    .bind(&provider_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err_json(e.to_string()))?;
+    match kind.as_deref() {
+        None => return Err(err_json("供应商不存在")),
+        Some(k) if k != crate::codex::PROVIDER_KIND_CODEX => {
+            return Err(err_json("该供应商不是 Codex 官方渠道"));
+        }
+        _ => {}
+    }
+    let result = crate::codex::models::sync_official_models(&provider_id)
+        .await
+        .map_err(|e| err_json(e.to_string()))?;
+    Ok(ok(result))
+}
+
 /// Echo the channel's stored credentials as an auth.json-shaped document
 /// (plaintext — local-trust management API, mirrors the api-key echo).
 async fn codex_account_credential(
@@ -2882,6 +2907,10 @@ pub fn api_routes() -> axum::Router {
         .route(
             "/codex/accounts/:provider_id/refresh",
             axum::routing::post(codex_account_refresh),
+        )
+        .route(
+            "/codex/accounts/:provider_id/models",
+            axum::routing::post(codex_account_sync_models),
         )
         .route(
             "/codex/accounts/:provider_id/credential",

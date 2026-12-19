@@ -419,7 +419,16 @@
 
         <n-space vertical size="small">
           <div v-if="isCodexForm" style="margin-bottom: 4px">
-            <n-button dashed size="small" @click="applyCodexPresetModels">
+            <n-button
+              v-if="isEditing && editingCodexAccount?.status === 'active'"
+              dashed
+              size="small"
+              :loading="refreshingOfficialModels"
+              @click="handleRefreshOfficialModels"
+            >
+              刷新官方模型
+            </n-button>
+            <n-button v-else dashed size="small" @click="applyCodexPresetModels">
               填入官方预设模型
             </n-button>
           </div>
@@ -1097,15 +1106,33 @@ const editingCodexAccount = computed<CodexAccountSummary | null>(() => {
 
 /** Official Codex model slugs (matches the backend seed list / current Codex picker). */
 const CODEX_PRESET_MODELS = [
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-terra',
   'gpt-6.1-sol',
   'gpt-6-astra',
-  'gpt-6.1-terra',
   'gpt-6-sol',
   'gpt-6-luna',
-  'gpt-5.6-sol',
-  'gpt-5.6-terra',
   'gpt-5.6-luna',
 ]
+
+const refreshingOfficialModels = ref(false)
+
+async function handleRefreshOfficialModels() {
+  if (!editingId.value) return
+  refreshingOfficialModels.value = true
+  try {
+    await api(`/api/codex/accounts/${editingId.value}/models`, { method: 'POST' })
+    await fetchProviders()
+    refillEditingCodexModels()
+    message.success('已同步官方模型列表')
+  } catch (err) {
+    message.error(`刷新官方模型失败: ${err}`)
+  } finally {
+    refreshingOfficialModels.value = false
+  }
+}
 
 function applyCodexPresetModels() {
   const existing = new Set(form.value.models.map((m) => m.model_name))
@@ -1287,7 +1314,21 @@ async function markLoginCompleted(account: CodexAccountSummary) {
   loginStatusState.value = 'completed'
   stopLoginPolling()
   await fetchProviders()
+  refillEditingCodexModels()
   scheduleCloseLoginModal()
+}
+
+function refillEditingCodexModels() {
+  if (!isEditing.value || !showModal.value) return
+  const row = providers.value.find((p) => p.id === editingId.value)
+  if (!row) return
+  form.value.models = row.models.map((m) => ({
+    id: m.id,
+    model_name: m.model_name,
+    target_model: m.target_model ?? null,
+    context_window: m.context_window ?? null,
+    capabilities: { ...defaultCapabilities(), ...(m.capabilities ?? {}) },
+  }))
 }
 
 /** If the login session vanished mid-poll, the callback may already have
@@ -1410,6 +1451,7 @@ async function handleImportLocalLogin() {
       await markLoginCompleted(account)
     } else {
       await fetchProviders()
+      refillEditingCodexModels()
     }
     message.success(`已导入本机 Codex 登录${account.email ? `（${account.email}）` : ''}`)
   } catch (err) {
@@ -1445,6 +1487,7 @@ async function handleImportCredentialJson(providerId: string) {
       await markLoginCompleted(account)
     } else {
       await fetchProviders()
+      refillEditingCodexModels()
     }
     message.success(`凭证已绑定${account.email ? `（${account.email}）` : ''}`)
   } catch (err) {
@@ -1705,7 +1748,7 @@ async function handleTestModel(modelName: string) {
  * server-side. */
 async function handleProbeModels() {
   if (isCodexForm.value) {
-    message.info('Codex 官方渠道不支持探测模型，请使用「填入官方预设模型」或手动维护')
+    message.info('Codex 官方渠道请使用「刷新官方模型」或「填入官方预设模型」')
     return
   }
   if (!form.value.base_url.trim()) {

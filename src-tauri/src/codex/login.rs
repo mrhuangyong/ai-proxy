@@ -243,6 +243,7 @@ async fn handle_callback(
             let claims = jwt::parse_id_token(&tokens.id_token).ok();
             match store::upsert_tokens(&session.provider_id, &tokens, None, None, None).await {
                 Ok(summary) => {
+                    crate::codex::models::sync_after_auth(&session.provider_id).await;
                     let email = summary.email.clone().unwrap_or_else(|| "未知账号".into());
                     tracing::info!(
                         "[codex] provider {} login completed (account: {})",
@@ -446,7 +447,10 @@ pub fn parse_credential_json(text: &str) -> Result<(oauth::TokenSet, Option<Stri
 /// (`~/.codex/auth.json`) into a provider's account row.
 pub async fn import_from_local_auth(provider_id: &str) -> Result<CodexAccountSummary, ProxyError> {
     let (token_set, account_id) = read_local_auth_tokens()?;
-    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
+    let summary =
+        store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await?;
+    crate::codex::models::sync_after_auth(provider_id).await;
+    Ok(summary)
 }
 
 /// Bind user-pasted credential JSON to a provider's account row.
@@ -455,7 +459,10 @@ pub async fn import_credential_json(
     credential_json: &str,
 ) -> Result<CodexAccountSummary, ProxyError> {
     let (token_set, account_id) = parse_credential_json(credential_json)?;
-    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
+    let summary =
+        store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await?;
+    crate::codex::models::sync_after_auth(provider_id).await;
+    Ok(summary)
 }
 
 /// Bind a credential value (string or object) to a provider's account row.
@@ -464,7 +471,10 @@ pub async fn import_credential_value(
     credential: serde_json::Value,
 ) -> Result<CodexAccountSummary, ProxyError> {
     let (token_set, account_id) = parse_credential_value(&credential)?;
-    store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await
+    let summary =
+        store::upsert_tokens(provider_id, &token_set, account_id.as_deref(), None, None).await?;
+    crate::codex::models::sync_after_auth(provider_id).await;
+    Ok(summary)
 }
 
 fn login_success_html(email: &str, plan: &str) -> String {

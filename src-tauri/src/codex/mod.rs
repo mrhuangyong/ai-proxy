@@ -9,6 +9,7 @@
 
 pub mod jwt;
 pub mod login;
+pub mod models;
 pub mod oauth;
 pub mod refresh_scheduler;
 pub mod store;
@@ -59,17 +60,18 @@ pub fn default_user_agent() -> String {
     )
 }
 
-/// Seed model slugs for a newly created Codex channel (user-editable).
-/// Kept in sync with the ChatGPT-auth picker from a current Codex
-/// `~/.codex/models_cache.json` (visibility=list only; hide internals).
+/// Fallback seed slugs when the official catalog cannot be fetched yet
+/// (channel not logged in, or catalog request failed). After login the
+/// channel is overwritten with `GET /codex/models`. visibility=list only.
 pub const DEFAULT_MODELS: &[&str] = &[
+    "gpt-6.3-astra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-astra",
-    "gpt-6.1-terra",
     "gpt-6-sol",
     "gpt-6-luna",
-    "gpt-5.6-sol",
-    "gpt-5.6-terra",
     "gpt-5.6-luna",
 ];
 
