@@ -80,14 +80,14 @@ impl Tray for AiProxyTray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             MenuItem::Standard(StandardItem {
-                label: "Show Main Window".into(),
+                label: "显示主窗口".into(),
                 activate: Box::new(|tray: &mut Self| {
                     crate::show_main_window(&tray.app);
                 }),
                 ..Default::default()
             }),
             MenuItem::Standard(StandardItem {
-                label: "Check for Updates".into(),
+                label: "检查更新".into(),
                 activate: Box::new(|tray: &mut Self| {
                     crate::spawn_update_check(&tray.app);
                 }),
@@ -95,7 +95,7 @@ impl Tray for AiProxyTray {
             }),
             MenuItem::Separator,
             MenuItem::Standard(StandardItem {
-                label: "Quit".into(),
+                label: "退出".into(),
                 activate: Box::new(|tray: &mut Self| {
                     crate::stop_proxy();
                     tray.app.exit(0);

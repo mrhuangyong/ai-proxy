@@ -241,6 +241,23 @@ fn spawn_update_check(app: &tauri::AppHandle) {
     });
 }
 
+/// macOS treats Control+left click as a context click.
+#[cfg(all(feature = "desktop", target_os = "macos"))]
+fn macos_control_pressed() -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+    use std::ffi::CStr;
+
+    const NS_EVENT_MODIFIER_FLAG_CONTROL: usize = 1 << 18;
+    unsafe {
+        let Some(class) = AnyClass::get(CStr::from_bytes_with_nul(b"NSEvent\0").unwrap()) else {
+            return false;
+        };
+        let flags: usize = msg_send![class, modifierFlags];
+        flags & NS_EVENT_MODIFIER_FLAG_CONTROL != 0
+    }
+}
+
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 fn set_dock_visibility(visible: bool) {
     use objc2::msg_send;
@@ -376,58 +393,74 @@ pub fn run() {
 
                 #[cfg(not(target_os = "linux"))]
                 {
-                    let check_update_item = MenuItem::with_id(
-                        app,
-                        "check-update",
-                        "Check for Updates",
-                        true,
-                        None::<&str>,
-                    )?;
-                    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-                    let show_item = MenuItem::with_id(
-                        app,
-                        "show-window",
-                        "Show Main Window",
-                        true,
-                        None::<&str>,
-                    )?;
+                    let check_update_item =
+                        MenuItem::with_id(app, "check-update", "检查更新", true, None::<&str>)?;
+                    let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+                    let show_item =
+                        MenuItem::with_id(app, "show-window", "显示主窗口", true, None::<&str>)?;
                     let menu =
                         Menu::with_items(app, &[&show_item, &check_update_item, &quit_item])?;
 
                     let icon =
                         tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 
-                    TrayIconBuilder::with_id("main-tray")
+                    let tray = TrayIconBuilder::with_id("main-tray")
                         .icon(icon)
-                        .tooltip("AI Proxy")
-                        .menu(&menu)
-                        .show_menu_on_left_click(false)
-                        .on_menu_event(move |app, event| {
-                            if event.id() == "show-window" {
-                                #[cfg(target_os = "macos")]
-                                set_dock_visibility(true);
-                                show_main_window(app);
-                            } else if event.id() == "quit" {
-                                stop_proxy();
-                                app.exit(0);
-                            } else if event.id() == "check-update" {
-                                spawn_update_check(app);
-                            }
-                        })
-                        .on_tray_icon_event(|tray, event| {
-                            if let TrayIconEvent::Click {
-                                button: MouseButton::Left,
-                                button_state: MouseButtonState::Up,
-                                ..
-                            } = event
+                        .tooltip("AI Proxy");
+
+                    // macOS 27 opens an attached status-item menu on every click,
+                    // including left click, and swallows the click event. Keep the
+                    // menu detached there and present it ourselves on right click.
+                    #[cfg(not(target_os = "macos"))]
+                    let tray = tray.menu(&menu).show_menu_on_left_click(false);
+
+                    #[cfg(target_os = "macos")]
+                    let popup_menu = menu.clone();
+
+                    tray.on_menu_event(move |app, event| {
+                        if event.id() == "show-window" {
+                            #[cfg(target_os = "macos")]
+                            set_dock_visibility(true);
+                            show_main_window(app);
+                        } else if event.id() == "quit" {
+                            stop_proxy();
+                            app.exit(0);
+                        } else if event.id() == "check-update" {
+                            spawn_update_check(app);
+                        }
+                    })
+                    .on_tray_icon_event(move |tray, event| {
+                        if let TrayIconEvent::Click {
+                            button,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            #[cfg(target_os = "macos")]
                             {
+                                let context_click = button == MouseButton::Right
+                                    || (button == MouseButton::Left && macos_control_pressed());
+                                if context_click {
+                                    if let Some(window) =
+                                        tray.app_handle().get_webview_window("main")
+                                    {
+                                        if let Err(e) = window.popup_menu(&popup_menu) {
+                                            tracing::warn!("Failed to show tray menu: {}", e);
+                                        }
+                                    }
+                                    return;
+                                }
+                            }
+
+                            if button == MouseButton::Left {
                                 let app = tray.app_handle();
                                 #[cfg(target_os = "macos")]
                                 set_dock_visibility(true);
                                 show_main_window(app);
                             }
-                        })
-                        .build(app)?;
+                        }
+                    })
+                    .build(app)?;
                 }
 
                 Ok(())
